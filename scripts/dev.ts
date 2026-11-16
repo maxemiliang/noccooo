@@ -12,7 +12,7 @@ import { createDb } from '../src/db'
 const url = process.env.DATABASE_URL ?? 'postgres://postgres:dev@127.0.0.1:55434/postgres'
 const devDefaults = {
   AUTH_DEV: '1',
-  RATERS: 'Maxi <maxi@example.com>, Janina <janina@example.com>',
+  RATERS: 'Maxi <maxi@example.com>, Jabanan <janina@example.com>',
   DEV_USER_EMAIL: 'maxi@example.com'
 }
 const vars = { ...devDefaults, ...process.env }

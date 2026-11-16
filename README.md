@@ -17,7 +17,7 @@ lets through (`Cf-Access-Jwt-Assertion`). The app verifies that JWT against the 
 public keys, issuer and the application's AUD tag ([src/auth.ts](src/auth.ts)), so going
 around Cloudflare to the origin, or forging the email header, gets a 401.
 
-- The raters are `RATERS`, e.g. `Maxi <maxi@…>, Janina <janina@…>`: those emails rank,
+- The raters are `RATERS`, e.g. `Maxi <maxi@…>, Jabanan <janina@…>`: those emails rank,
   starting out with those names (renamable in the "You" dialog). Anyone else Access lets
   in can look but not change anything (403 on writes). Without `RATERS`, the first two
   emails through become the raters, named after their email. Who gets in at all is the
@@ -36,13 +36,13 @@ Setting it up:
 3. Copy the application's **AUD tag** (Overview / Basic information) and your team
    domain (Settings → Custom pages, `https://<team>.cloudflareaccess.com`).
 4. Put those two in `env:` in [maxcloud.yaml](maxcloud.yaml) and deploy.
-5. `mcloud env set RATERS='Maxi <…>, Janina <…>'`.
+5. `mcloud env set RATERS='Maxi <…>, Jabanan <…>'`.
 
 This is done: the Access application is "noccooo" (policy "noccooo: raters by email",
 one-time PIN login, 30-day sessions), and maxcloud.yaml carries its values.
 
 Locally there's no Cloudflare: `make dev` uses dev auth with Maxi (`maxi@example.com`)
-and Janina (`janina@example.com`) as the raters, and the "You" dialog switches between
+and Jabanan (`janina@example.com`) as the raters, and the "You" dialog switches between
 users (a cookie). Dev auth is only ever on when `AUTH_DEV=1`, which only
 `scripts/dev.ts` sets.
 

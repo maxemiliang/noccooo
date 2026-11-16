@@ -96,7 +96,7 @@ export interface RaterConfig {
 }
 
 /**
- * The RATERS variable: `Maxi <maxi@example.com>, Janina <janina@example.com>`. Unset or
+ * The RATERS variable: `Maxi <maxi@example.com>, Jabanan <janina@example.com>`. Unset or
  * empty means no list (the first MAX_RATERS emails become the raters). Throws on a
  * malformed entry, so a typo fails the start instead of locking someone out.
  */

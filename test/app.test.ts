@@ -382,7 +382,7 @@ describe('RATERS: configured raters and their names', () => {
   // Same database and Access verifier, but with the raters named up front.
   let configured: Env
   beforeAll(() => {
-    configured = { ...env, RATERS: parseRaters('Maxi <Maxi@noccooo.dev>, Janina <janina@noccooo.dev>') }
+    configured = { ...env, RATERS: parseRaters('Maxi <Maxi@noccooo.dev>, Jabanan <janina@noccooo.dev>') }
   })
   const callConfigured = async (path: string, email: string) =>
     app.fetch(
@@ -395,7 +395,7 @@ describe('RATERS: configured raters and their names', () => {
     expect(parseRaters('  ')).toBeNull()
     expect(parseRaters('Maxi <A@B.fi>,Janina<c@d.fi>')).toEqual([
       { name: 'Maxi', email: 'a@b.fi' },
-      { name: 'Janina', email: 'c@d.fi' }
+      { name: 'Jabanan', email: 'c@d.fi' }
     ])
     expect(() => parseRaters('maxi@b.fi')).toThrow(/Name <email>/)
     expect(() => parseRaters('A <a@b.fi>, B <b@b.fi>, C <c@b.fi>')).toThrow(/at most/)
@@ -405,12 +405,12 @@ describe('RATERS: configured raters and their names', () => {
     const maxi = (await (await callConfigured('/api/me', 'maxi@noccooo.dev')).json()) as { user: { name: string } | null }
     expect(maxi.user?.name).toBe('Maxi')
     const janina = (await (await callConfigured('/api/me', 'janina@noccooo.dev')).json()) as { user: { name: string } | null }
-    expect(janina.user?.name).toBe('Janina')
+    expect(janina.user?.name).toBe('Jabanan')
     // Alice has a row from before, but isn't on the list
     const alice = (await (await callConfigured('/api/me', ALICE)).json()) as { user: unknown }
     expect(alice.user).toBeNull()
 
     const { users } = (await (await callConfigured('/api/users', ALICE)).json()) as { users: { name: string }[] }
-    expect(users.map(u => u.name)).toEqual(['Maxi', 'Janina'])
+    expect(users.map(u => u.name)).toEqual(['Maxi', 'Jabanan'])
   })
 })
