@@ -22,6 +22,13 @@
       "when": 1794735847748,
       "tag": "0002_tiers_and_access",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796109492476,
+      "tag": "0003_per_person_doors",
+      "breakpoints": true
     }
   ]
 }

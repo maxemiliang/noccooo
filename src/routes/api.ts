@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { MAX_RATERS, requireRater } from '../auth'
 import type { AppEnv } from '../app'
 import { users } from '../db/schema'
+import { doorsApi } from './doors'
 import { flavoursApi } from './flavours'
 import { rankingsApi } from './rankings'
 import { findUser, parseId, userJson } from './shared'
@@ -14,6 +15,7 @@ export const api = new Hono<AppEnv>()
 api.use('*', requireRater)
 
 api.route('/flavours', flavoursApi)
+api.route('/', doorsApi)
 api.route('/', rankingsApi)
 
 /** Who you are: your email, your rater row (null for a viewer), and whether auth is dev auth. */

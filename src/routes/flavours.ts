@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../app'
@@ -10,14 +10,14 @@ export const flavoursApi = new Hono<AppEnv>()
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'])
 
-const NewFlavour = z.object({
-  day: z.int().min(1).max(24),
-  name: z.string().min(1).max(200)
-})
-const UpdateFlavour = NewFlavour.partial()
+/** A flavour is just its name (unique, ignoring case); which door it's behind is per rater (doors.ts). */
+const NewFlavour = z.object({ name: z.string().trim().min(1).max(200) })
+const UpdateFlavour = NewFlavour
+
+const NAME_TAKEN = { error: 'conflict', message: 'there is already a flavour with that name' } as const
 
 flavoursApi.get('/', async c => {
-  const rows = await c.env.DB.db.select().from(flavours).orderBy(asc(flavours.day), asc(flavours.id))
+  const rows = await c.env.DB.db.select().from(flavours).orderBy(asc(sql`lower(${flavours.name})`), asc(flavours.id))
   return c.json({ flavours: rows.map(flavourJson) })
 })
 
@@ -36,12 +36,7 @@ flavoursApi.post('/', async c => {
     const [flavour] = await c.env.DB.db.insert(flavours).values(parsed.data).returning()
     return c.json({ flavour: flavourJson(flavour!) }, 201)
   } catch (error) {
-    if (pgCode(error) === '23505') {
-      return c.json({ error: 'conflict', message: 'that calendar day already has a flavour' }, 409)
-    }
-    if (pgCode(error) === '23514') {
-      return c.json({ error: 'invalid_input', message: 'day must be between 1 and 24' }, 422)
-    }
+    if (pgCode(error) === '23505') return c.json(NAME_TAKEN, 409)
     throw error
   }
 })
@@ -75,16 +70,12 @@ flavoursApi.patch('/:id', async c => {
       .returning()
     return c.json({ flavour: flavourJson(updated!) })
   } catch (error) {
-    if (pgCode(error) === '23505') {
-      return c.json({ error: 'conflict', message: 'that calendar day already has a flavour' }, 409)
-    }
-    if (pgCode(error) === '23514') {
-      return c.json({ error: 'invalid_input', message: 'day must be between 1 and 24' }, 422)
-    }
+    if (pgCode(error) === '23505') return c.json(NAME_TAKEN, 409)
     throw error
   }
 })
 
+/** Out of the catalog: also off every door and tier list it was on. */
 flavoursApi.delete('/:id', async c => {
   const id = parseId(c.req.param('id'))
   const flavour = id ? await findFlavour(c, id) : null
