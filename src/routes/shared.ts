@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm'
 import type { Context } from 'hono'
 import type { AppEnv } from '../app'
-import { flavours, users, type Flavour, type User } from '../db/schema'
+import { flavours, users, type Door, type Flavour, type User } from '../db/schema'
 
 /** The Postgres error code of an error drizzle wrapped (DrizzleQueryError keeps it in cause). */
 export function pgCode(error: unknown): string | undefined {
@@ -34,12 +34,22 @@ export function userJson(user: User) {
 export function flavourJson(flavour: Flavour) {
   return {
     id: flavour.id,
-    day: flavour.day,
     name: flavour.name,
     hasImage: flavour.image !== null,
     imageUrl: flavour.image !== null ? `/api/flavours/${flavour.id}/image` : null,
     createdAt: flavour.createdAt,
     updatedAt: flavour.updatedAt
+  }
+}
+
+/** One of a rater's doors, with the flavour behind it. */
+export function doorJson(door: Door, flavour: Flavour) {
+  return {
+    day: door.day,
+    flavourId: door.flavourId,
+    notes: door.notes,
+    flavour: flavourJson(flavour),
+    updatedAt: door.updatedAt
   }
 }
 

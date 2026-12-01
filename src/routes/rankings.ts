@@ -1,8 +1,8 @@
-import { asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../app'
-import { flavours, rankings, TIERS, type Tier } from '../db/schema'
+import { doors, flavours, rankings, TIERS, type Tier } from '../db/schema'
 import { findUser, flavourJson, parseId } from './shared'
 
 export const rankingsApi = new Hono<AppEnv>()
@@ -38,8 +38,9 @@ async function listRankings(c: Context<AppEnv>, userId: number): Promise<Ranking
 }
 
 /**
- * Replace a rater's whole tier list. Only the rater themself may do it. Ranks number the
- * placed flavours in reading order: S left to right, then A, and so on.
+ * Replace a rater's whole tier list. Only the rater themself may do it, and only with the
+ * flavours behind their own doors. Ranks number the placed flavours in reading order: S left
+ * to right, then A, and so on.
  */
 rankingsApi.put('/users/:userId/rankings', async c => {
   const userId = parseId(c.req.param('userId'))
@@ -65,12 +66,20 @@ rankingsApi.put('/users/:userId/rankings', async c => {
   if (new Set(order).size !== order.length) {
     return c.json({ error: 'invalid_input', message: 'a flavour is in the tier list twice' }, 422)
   }
+  // You rank what you've found behind your own doors.
   if (order.length > 0) {
-    const found = await c.env.DB.db.select({ id: flavours.id }).from(flavours).where(inArray(flavours.id, order))
+    const found = await c.env.DB.db
+      .select({ id: doors.flavourId })
+      .from(doors)
+      .where(and(eq(doors.userId, userId), inArray(doors.flavourId, order)))
     if (found.length !== order.length) {
       const known = new Set(found.map(f => f.id))
       return c.json(
-        { error: 'invalid_input', message: 'unknown flavour ids', details: { missing: order.filter(id => !known.has(id)) } },
+        {
+          error: 'invalid_input',
+          message: 'those flavours are not behind any of your doors',
+          details: { missing: order.filter(id => !known.has(id)) }
+        },
         422
       )
     }
@@ -112,7 +121,7 @@ rankingsApi.get('/compare', async c => {
   const [rankA, rankB, allFlavours] = await Promise.all([
     listRankings(c, a),
     listRankings(c, b),
-    c.env.DB.db.select().from(flavours).orderBy(asc(flavours.day), asc(flavours.id))
+    c.env.DB.db.select().from(flavours).orderBy(asc(sql`lower(${flavours.name})`), asc(flavours.id))
   ])
   const byA = new Map(rankA.map(r => [r.flavourId, r]))
   const byB = new Map(rankB.map(r => [r.flavourId, r]))

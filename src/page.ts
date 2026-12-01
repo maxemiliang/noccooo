@@ -1,7 +1,9 @@
 // The single-page app served at /: a tier list (S..F) of the advent calendar's flavours,
 // vanilla HTML/CSS/JS, mobile-first. Cans move by dragging (mouse: press and move; touch:
 // press and hold, then move) or by tapping one and picking a tier; keyboard: focus a can,
-// press S/A/B/C/D/F, 0 to unplace, arrows to reorder. Every change saves itself.
+// press S/A/B/C/D/F, 0 to unplace, arrows to reorder. Every change saves itself. The two
+// calendars hide the flavours in different orders, so each rater has their own doors (with
+// notes); the flavours themselves, and their photos, are shared.
 // Who you are comes from Cloudflare Access (the server reads it, see src/auth.ts), so the
 // page never handles a secret. The client JS deliberately avoids backticks, "${" and
 // backslashes, so this module's template literal needs no escaping.
@@ -210,6 +212,22 @@ body.selecting #view-mine .label:hover { filter: saturate(1.2) brightness(1.05);
 }
 .doorcell .dn { font-size: 2.6rem; line-height: 1; color: #c3ccd7; }
 .doorcell.empty .nm { color: var(--muted); font-weight: 600; }
+.doorcell .note {
+  margin-top: -4px; font-size: .74rem; font-style: italic; line-height: 1.25; color: var(--muted); overflow: hidden;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+/* Whose calendar the doors show: the two calendars hide the flavours in different orders. */
+.cal-switch {
+  display: inline-flex; gap: 4px; max-width: 100%; margin: 0 0 14px; padding: 4px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 999px; box-shadow: var(--lift);
+}
+.cal-switch button {
+  display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; padding: 3px 14px 3px 3px; border: 0;
+  border-radius: 999px; background: transparent; color: var(--ink2); font-weight: 700; cursor: pointer;
+}
+.cal-switch button span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-switch .av { width: 30px; height: 30px; font-size: .9rem; }
+.cal-switch button[aria-pressed="true"] { background: var(--lane); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .doorcell.empty:not(:disabled):hover .door { border-color: var(--focus); }
 .doorcell.empty:not(:disabled):hover .dn, .doorcell.empty:not(:disabled):hover .nm { color: var(--focus); }
 .doorcell.next .door { border: 2px solid var(--ink); background: var(--surface); }
@@ -245,9 +263,42 @@ dialog {
 dialog::backdrop { background: rgba(11,31,58,.45); backdrop-filter: blur(3px); }
 dialog h2 { font-size: 2rem; margin-bottom: 14px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-weight: 600; font-size: .92rem; }
-.field input, .field select {
+.field input, .field select, .field textarea {
   font: inherit; font-size: 1rem; font-weight: 400; color: var(--ink); background: var(--lane);
   border: 1px solid var(--line); border-radius: 12px; min-height: 48px; padding: 8px 12px; width: 100%;
+}
+.field textarea { min-height: 84px; resize: vertical; line-height: 1.4; }
+.field .sub { font-weight: 400; color: var(--muted); }
+/* The flavour picker: search the flavours you've both added, or add the one you typed. */
+.picks {
+  display: flex; flex-direction: column; gap: 2px; max-height: 248px; overflow-y: auto; overscroll-behavior: contain;
+  margin-top: 4px; padding: 2px; font-size: 1rem;
+}
+.pick {
+  display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 5px 10px 5px 6px; text-align: left;
+  border: 1px solid transparent; border-radius: 12px; background: none; cursor: pointer; font-weight: 600;
+}
+.pick:hover { background: var(--lane); border-color: var(--line); }
+.pick.current { border-color: var(--ink); }
+.pick .tile, .picked .tile { --s: 32px; pointer-events: none; }
+.picked .tile { --s: 40px; }
+.pname { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
+.pname small { margin-top: 2px; font-size: .8rem; font-weight: 500; color: var(--muted); }
+.pick.add { color: var(--ink); }
+.pick .plus, .picked .plus {
+  flex: none; width: 32px; height: 40px; border-radius: 8px; border: 2px dashed var(--line);
+  display: grid; place-items: center; font: 900 1.3rem/1 var(--font); color: var(--ink2);
+}
+.picked .plus { width: 40px; height: 50px; }
+.picks-empty { margin: 6px 4px; font-weight: 400; }
+.picked {
+  display: flex; align-items: center; gap: 12px; padding: 8px 4px 8px 8px; font-size: 1rem;
+  background: var(--lane); border: 1px solid var(--line); border-radius: 14px;
+}
+.picked .pname { flex: 1; font-size: 1.05rem; }
+.link {
+  flex: none; min-height: 44px; padding: 0 8px; border: 0; background: none; cursor: pointer;
+  color: var(--ink2); font-weight: 700; font-size: .9rem; text-decoration: underline; text-underline-offset: 3px;
 }
 .photo {
   display: grid; place-items: center; aspect-ratio: 4 / 3; border-radius: 14px; padding: 16px; text-align: center;
@@ -262,6 +313,7 @@ dialog h2 { font-size: 2rem; margin-bottom: 14px; }
 @media (hover: hover) and (pointer: fine) { .photo-actions .cam { display: none; } }
 .actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .actions .grow { flex: 1; }
+.actions .btn { white-space: nowrap; padding: 0 14px; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 18px;
   border: 0; border-radius: 999px; cursor: pointer; font-weight: 700; text-decoration: none;
@@ -323,18 +375,29 @@ body.dragging .grinch, body.mover-open .grinch { display: none; }
 <dialog id="doorDlg">
   <form id="doorForm">
     <h2 id="doorTitle">Door</h2>
+    <div class="field">
+      <span>Flavour</span>
+      <div class="picked" id="picked" hidden></div>
+      <div id="picker">
+        <input id="flavourSearch" type="search" autocomplete="off" enterkeyhint="done" aria-controls="picks"
+          placeholder="Search, or type a new flavour" aria-label="Search flavours, or type a new one">
+        <div class="picks" id="picks" role="listbox" aria-label="Flavours"></div>
+      </div>
+    </div>
+    <div id="photoBlock">
     <div class="photo" id="photoPick">
-      <span id="photoHint">No photo yet. Take one of the can, or pick one you already have.</span>
+      <span id="photoHint">No photo of this flavour yet. Take one of the can, or pick one you already have. You share it with each other.</span>
       <img id="photoPrev" alt="">
     </div>
     <div class="photo-actions">
       <label class="btn cam"><input type="file" class="photo-file" accept="image/*" capture="environment">Take photo</label>
       <label class="btn ghost" id="photoChoose"><input type="file" class="photo-file" accept="image/*">Choose photo</label>
     </div>
-    <label class="field">Flavour <input id="doorName" required maxlength="200" autocomplete="off" placeholder="What was behind the door?"></label>
-    <label class="field">Door <select id="doorDay"></select></label>
+    </div>
+    <label class="field">Your notes <textarea id="doorNotes" rows="3" maxlength="2000"
+      placeholder="A mystery can? Note what you think it is."></textarea></label>
     <div class="actions">
-      <button type="button" class="btn ghost danger" id="doorDelete">Delete</button>
+      <button type="button" class="btn ghost danger" id="doorDelete">Empty door</button>
       <span class="grow"></span>
       <button type="button" class="btn ghost" data-close>Cancel</button>
       <button type="submit" class="btn" id="doorSave">Save</button>
@@ -383,7 +446,7 @@ body.dragging .grinch, body.mover-open .grinch { display: none; }
 var TIERS = ['S', 'A', 'B', 'C', 'D', 'F'];
 var $ = function (s, root) { return (root || document).querySelector(s); };
 var $$ = function (s, root) { return Array.prototype.slice.call((root || document).querySelectorAll(s)); };
-var state = { me: null, users: [], flavours: [], tiers: {}, view: 'mine', selected: null, save: { text: '', err: false } };
+var state = { me: null, users: [], flavours: [], tiers: {}, doors: {}, cal: null, view: 'mine', selected: null, save: { text: '', err: false } };
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, function (c) {
@@ -431,11 +494,26 @@ function tierOf(uid, fid) {
   for (var i = 0; i < TIERS.length; i++) if (t[TIERS[i]].indexOf(fid) >= 0) return TIERS[i];
   return null;
 }
+/* A rater's own calendar: door number -> { day, flavourId, notes }. */
+function doorsOf(uid) { return state.doors[uid] || (state.doors[uid] = {}); }
+/* Which of uid's doors the flavour is behind, or null. */
+function doorOf(uid, fid) {
+  var ds = state.doors[uid];
+  if (!ds) return null;
+  for (var d in ds) if (ds[d].flavourId === fid) return Number(d);
+  return null;
+}
+/* The flavours behind uid's doors, in door order: what they can rank. */
+function calendarFlavours(uid) {
+  var ds = doorsOf(uid);
+  return Object.keys(ds).map(Number).sort(function (a, b) { return a - b; })
+    .map(function (d) { return flavour(ds[d].flavourId); }).filter(Boolean);
+}
 function unplaced(uid) {
   var t = tiersOf(uid);
   var placed = {};
   TIERS.forEach(function (k) { t[k].forEach(function (id) { placed[id] = true; }); });
-  return state.flavours.filter(function (f) { return !placed[f.id]; });
+  return calendarFlavours(uid).filter(function (f) { return !placed[f.id]; });
 }
 /* The two raters to show side by side: you first when you're one of them. */
 function pair() {
@@ -450,18 +528,20 @@ function initial(u) { return esc((u.name || u.email || '?').trim().charAt(0).toU
 
 function tileHtml(f, opts) {
   opts = opts || {};
-  var hue = (f.day * 47) % 360;
+  var hue = (f.id * 47) % 360;
+  // The door number differs per calendar, so it's whichever calendar the tile is shown for.
+  var num = opts.day ? '<span class="num">' + opts.day + '</span>' : '';
   var pic = f.hasImage
-    ? '<img class="pic" src="' + f.imageUrl + '?v=' + encodeURIComponent(f.updatedAt) + '" alt="" loading="lazy" draggable="false"><span class="num">' + f.day + '</span>'
-    : '<span class="pic ph" style="--h:' + hue + '">' + f.day + '</span>';
+    ? '<img class="pic" src="' + f.imageUrl + '?v=' + encodeURIComponent(f.updatedAt) + '" alt="" loading="lazy" draggable="false">' + num
+    : '<span class="pic ph" style="--h:' + hue + '">' + (opts.day || esc(f.name.trim().charAt(0).toUpperCase())) + '</span>';
   var pip = opts.pip
     ? '<span class="pip t-' + opts.pip + '" aria-hidden="true">' + opts.pip + '</span>'
     : '';
-  var label = 'Door ' + f.day + ', ' + f.name + (opts.pip ? ', ' + opts.pipName + ' put it in ' + opts.pip : '');
+  var label = (opts.day ? 'Door ' + opts.day + ', ' : '') + f.name + (opts.pip ? ', ' + opts.pipName + ' put it in ' + opts.pip : '');
   var tag = opts.tag || 'button';
   return '<' + tag + (tag === 'button' ? ' type="button"' : '') + ' class="tile' + (state.selected === f.id && opts.mine ? ' selected' : '') +
     '" data-id="' + f.id + '" aria-label="' + esc(label) + '" title="' + esc(f.name) + '">' +
-    pic + pip + '<span class="nm">' + esc(f.name) + '</span></' + tag + '>';
+    pic + pip + (opts.noName ? '' : '<span class="nm">' + esc(f.name) + '</span>') + '</' + tag + '>';
 }
 
 function setSave(text, err) {
@@ -489,13 +569,13 @@ function renderMine() {
       '<button class="btn" data-goto="both">See both tier lists</button></div>';
     return;
   }
-  if (!state.flavours.length) {
-    v.innerHTML = '<div class="empty-state"><h1>No cans yet</h1><p>Add the flavour behind each door first, then rank them here.</p>' +
-      '<button class="btn" data-goto="doors">Add flavours</button></div>';
+  var u = me(), p = partner(), t = tiersOf(u.id);
+  if (!calendarFlavours(u.id).length) {
+    v.innerHTML = '<div class="empty-state"><h1>No cans yet</h1><p>Open a door and pick the flavour behind it in your calendar, then rank it here.</p>' +
+      '<button class="btn" data-goto="doors">Open your doors</button></div>';
     return;
   }
-  var u = me(), p = partner(), t = tiersOf(u.id);
-  var tile = function (f) { return tileHtml(f, { mine: true, pip: p ? tierOf(p.id, f.id) : null, pipName: p && p.name }); };
+  var tile = function (f) { return tileHtml(f, { mine: true, day: doorOf(u.id, f.id), pip: p ? tierOf(p.id, f.id) : null, pipName: p && p.name }); };
   var html = '<div class="viewhead"><h1>Your tier list</h1><span id="saveState" class="save' + (state.save.err ? ' err' : '') + '">' + esc(state.save.text) + '</span></div>';
   html += '<div class="board">' + TIERS.map(function (k) {
     return '<div class="row t-' + k + '"><button type="button" class="label" data-move="' + k + '" tabindex="-1" aria-label="Move the picked can to ' + k + '">' + k + '</button>' +
@@ -507,7 +587,7 @@ function renderMine() {
     '<div class="lane pool" data-tier="">' + (rest.length ? rest.map(tile).join('') : '<p class="done">Every can has a tier.</p>') + '</div></div>';
   if (p) {
     html += '<p class="legend"><span class="pip t-A" style="position:static">A</span> The small letter on a can is ' +
-      esc(p.name) + '&rsquo;s tier for it.</p>';
+      esc(p.name) + '&rsquo;s tier for it; the number is your door.</p>';
   }
   v.innerHTML = html;
 }
@@ -523,7 +603,7 @@ async function renderBoth() {
   var lane = function (u, k, cls) {
     var ids = tiersOf(u.id)[k];
     return '<div class="sublane ' + cls + '" aria-label="' + esc(u.name) + ', tier ' + k + '">' +
-      '<div class="lane static">' + ids.map(flavour).filter(Boolean).map(function (f) { return tileHtml(f, { tag: 'div' }); }).join('') + '</div></div>';
+      '<div class="lane static">' + ids.map(flavour).filter(Boolean).map(function (f) { return tileHtml(f, { tag: 'div', day: doorOf(u.id, f.id) }); }).join('') + '</div></div>';
   };
   var html = '<div class="versus"><span class="ca">' + esc(a.name) + '</span><span class="vs">vs</span><span class="cb">' + esc(b.name) + '</span></div>' +
     '<p class="verdict" id="verdict">&nbsp;</p>';
@@ -546,7 +626,7 @@ async function renderBoth() {
     if (r.biggestDisagreements.length) {
       $('#fights').innerHTML = '<h2 class="section-gap">Where you disagree most</h2><ul class="fights">' +
         r.biggestDisagreements.map(function (e) {
-          return '<li>' + tileHtml(e.flavour, { tag: 'div' }).replace('<span class="nm">' + esc(e.flavour.name) + '</span>', '') +
+          return '<li>' + tileHtml(e.flavour, { tag: 'div', noName: true }) +
             '<span class="what">' + esc(e.flavour.name) + '</span><span class="tags">' +
             '<span class="tg a t-' + e.tierA + '">' + esc(a.name) + '<i>' + e.tierA + '</i></span>' +
             '<span class="tg b t-' + e.tierB + '">' + esc(b.name) + '<i>' + e.tierB + '</i></span>' +
@@ -558,27 +638,47 @@ async function renderBoth() {
   }
 }
 
+/* Whose calendar the Doors view shows: the one picked, else yours, else the first rater's. */
+function calendarUser() {
+  var picked = state.users.find(function (u) { return u.id === state.cal; });
+  return picked || me() || state.users[0] || null;
+}
+function ownCalendar() { var o = calendarUser(); return canEdit() && !!o && o.id === me().id; }
+
 function renderDoors() {
   var v = $('#view-doors');
-  var byDay = {};
-  state.flavours.forEach(function (f) { byDay[f.day] = f; });
+  var owner = calendarUser();
+  if (!owner) {
+    v.innerHTML = '<div class="empty-state"><h1>No calendars yet</h1><p>The raters&rsquo; calendars show up here once they&rsquo;ve signed in.</p></div>';
+    return;
+  }
+  var own = ownCalendar(), ds = doorsOf(owner.id), count = Object.keys(ds).length;
   var next = 0;
-  for (var n = 1; n <= 24 && !next; n++) if (!byDay[n]) next = n;
-  var html = '<div class="viewhead"><h1>The 24 doors</h1><span class="muted">' + state.flavours.length + ' of 24 opened</span></div>' +
-    '<p class="lede">' + (canEdit() ? 'Tap a door to add the flavour behind it, or to change its name or photo.' : 'The flavour behind each door.') + '</p><div class="doors">';
+  for (var n = 1; n <= 24 && !next; n++) if (!ds[n]) next = n;
+  var html = '<div class="viewhead"><h1>' + (own ? 'Your 24 doors' : esc(owner.name) + '&rsquo;s doors') + '</h1><span class="muted">' + count + ' of 24 opened</span></div>';
+  if (state.users.length > 1) {
+    var b = pair()[1];
+    html += '<div class="cal-switch" role="group" aria-label="Whose calendar">' + state.users.map(function (u) {
+      return '<button type="button" data-cal="' + u.id + '" aria-pressed="' + (u.id === owner.id) + '"><span class="av' + (b && u.id === b.id ? ' b' : '') + '">' + initial(u) + '</span><span>' +
+        (me() && u.id === me().id ? 'Mine' : esc(u.name)) + '</span></button>';
+    }).join('') + '</div>';
+  }
+  html += '<p class="lede">' + (own
+    ? 'Your calendar has its own order. Tap a door to pick the flavour behind it, or add a new one, and keep notes on it.'
+    : 'The flavour behind each of ' + esc(owner.name) + '&rsquo;s doors, and their notes.') + '</p><div class="doors">';
   for (var d = 1; d <= 24; d++) {
-    var f = byDay[d];
-    var off = canEdit() ? '' : ' disabled';
+    var door = ds[d], f = door && flavour(door.flavourId);
+    var off = own ? '' : ' disabled';
     if (f) {
-      html += '<button type="button" class="doorcell" data-door="' + d + '"' + off + '>' +
-        tileHtml(f, { tag: 'span' }).replace('<span class="nm">' + esc(f.name) + '</span>', '') +
-        '<span class="nm">' + esc(f.name) + '</span></button>';
+      html += '<button type="button" class="doorcell" data-door="' + d + '"' + off + ' aria-label="Door ' + d + ', ' + esc(f.name) + '">' +
+        tileHtml(f, { tag: 'span', day: d, noName: true }) + '<span class="nm">' + esc(f.name) + '</span>' +
+        (door.notes ? '<span class="note">' + esc(door.notes) + '</span>' : '') + '</button>';
     } else {
-      var isNext = d === next && canEdit();
+      var isNext = d === next && own;
       html += '<button type="button" class="doorcell empty' + (isNext ? ' next' : '') + '" data-door="' + d + '"' + off +
-        ' aria-label="Door ' + d + (canEdit() ? ', add its flavour' : ', not opened yet') + '">' +
+        ' aria-label="Door ' + d + (own ? ', pick its flavour' : ', not opened yet') + '">' +
         '<span class="door"><span class="dn">' + d + '</span></span>' +
-        '<span class="nm">' + (canEdit() ? (isNext ? 'Open next' : 'Add') : 'Not opened') + '</span></button>';
+        '<span class="nm">' + (own ? (isNext ? 'Open next' : 'Open') : 'Not opened') + '</span></button>';
     }
   }
   v.innerHTML = html + '</div>';
@@ -669,7 +769,7 @@ function renderMover() {
   document.body.classList.toggle('selecting', !!f);
   if (!f) { box.hidden = true; box.innerHTML = ''; return; }
   var cur = tierOf(me().id, f.id);
-  box.innerHTML = '<div class="in"><div class="who">' + tileHtml(f, { tag: 'span' }).replace('<span class="nm">' + esc(f.name) + '</span>', '') +
+  box.innerHTML = '<div class="in"><div class="who">' + tileHtml(f, { tag: 'span', day: doorOf(me().id, f.id), noName: true }) +
     '<span>Move <b>' + esc(f.name) + '</b> to</span></div>' +
     '<button type="button" class="x" data-close-mover aria-label="Close">&times;</button>' +
     '<div class="tiers">' + TIERS.map(function (k) {
@@ -820,6 +920,13 @@ document.addEventListener('click', function (ev) {
   }
   var door = t.closest('[data-door]');
   if (door) { openDoor(Number(door.dataset.door)); return; }
+  var cal = t.closest('[data-cal]');
+  if (cal) { state.cal = Number(cal.dataset.cal); renderDoors(); return; }
+  var pk = t.closest('[data-pick]');
+  if (pk) { choose({ id: Number(pk.dataset.pick) }); return; }
+  if (t.closest('[data-add]')) { choose({ name: $('#flavourSearch').value.trim() }); return; }
+  if (t.closest('[data-repick]')) { repick(); return; }
+  if (t.closest('[data-rename]')) { renameFlavour(); return; }
   if (t.closest('#meBtn')) { openMe(); return; }
   if (t.closest('[data-close]')) { t.closest('dialog').close(); return; }
 });
@@ -849,23 +956,124 @@ document.addEventListener('keydown', function (ev) {
 
 var doorEdit = null;
 
+/* Your door: pick its flavour from the ones you've both added (or add it), photo and notes. */
 function openDoor(day) {
-  if (!canEdit()) return;
-  var f = state.flavours.find(function (x) { return x.day === day; }) || null;
-  doorEdit = { flavour: f, file: null };
+  if (!ownCalendar()) return;
+  var door = doorsOf(me().id)[day] || null;
+  doorEdit = { day: day, door: door, pick: door ? { id: door.flavourId } : null, picking: !door, file: null };
   $('#doorTitle').textContent = 'Door ' + day;
-  $('#doorName').value = f ? f.name : '';
-  var taken = {};
-  state.flavours.forEach(function (x) { if (!f || x.id !== f.id) taken[x.day] = true; });
-  var opts = '';
-  for (var d = 1; d <= 24; d++) opts += '<option value="' + d + '"' + (taken[d] ? ' disabled' : '') + '>' + d + (taken[d] ? ' (has a flavour)' : '') + '</option>';
-  $('#doorDay').innerHTML = opts;
-  $('#doorDay').value = String(day);
-  $('#doorDelete').hidden = !f;
+  $('#doorNotes').value = door ? door.notes : '';
+  $('#flavourSearch').value = '';
+  $('#doorDelete').hidden = !door;
   $$('.photo-file').forEach(function (input) { input.value = ''; });
-  setPreview(f && f.hasImage ? f.imageUrl + '?v=' + encodeURIComponent(f.updatedAt) : null);
+  renderPick();
   $('#doorDlg').showModal();
-  if (!f && matchMedia("(pointer: fine)").matches) $("#doorName").focus();
+  if (doorEdit.picking && matchMedia("(pointer: fine)").matches) $('#flavourSearch').focus();
+}
+
+function pickedFlavour() { return doorEdit.pick && doorEdit.pick.id ? flavour(doorEdit.pick.id) : null; }
+
+/* Where a flavour sits in your calendar, told from this door. */
+function whereNote(f) {
+  var d = doorOf(me().id, f.id);
+  if (!d) return '';
+  return d === doorEdit.day ? 'Behind this door' : 'Behind your door ' + d + ': moves here';
+}
+
+function renderPick() {
+  var e = doorEdit, f = pickedFlavour();
+  var chosen = !!e.pick && !e.picking;
+  $('#picked').hidden = !chosen;
+  $('#picker').hidden = chosen;
+  if (chosen) {
+    var note = f ? whereNote(f) : 'A new flavour';
+    $('#picked').innerHTML = (f ? tileHtml(f, { tag: 'span', noName: true }) : '<span class="plus" aria-hidden="true">+</span>') +
+      '<span class="pname"><b>' + esc(f ? f.name : e.pick.name) + '</b>' + (note && note !== 'Behind this door' ? '<small>' + note + '</small>' : '') + '</span>' +
+      (f ? '<button type="button" class="link" data-rename>Rename</button>' : '') +
+      '<button type="button" class="link" data-repick>Change</button>';
+  } else {
+    renderPicks();
+  }
+  $('#photoBlock').hidden = !e.pick;
+  if (!e.file) setPreview(f && f.hasImage ? f.imageUrl + '?v=' + encodeURIComponent(f.updatedAt) : null);
+}
+
+/* The flavours matching the search, the ones not in your calendar yet first; and "Add" for a new name. */
+function matches() {
+  var q = $('#flavourSearch').value.trim().toLowerCase();
+  var inMine = function (f) { return doorOf(me().id, f.id) ? 1 : 0; };
+  return state.flavours
+    .filter(function (f) { return !q || f.name.toLowerCase().indexOf(q) >= 0; })
+    .sort(function (a, b) { return inMine(a) - inMine(b) || a.name.localeCompare(b.name); });
+}
+function exactMatch() {
+  var q = $('#flavourSearch').value.trim().toLowerCase();
+  return state.flavours.find(function (f) { return f.name.toLowerCase() === q; }) || null;
+}
+
+function renderPicks() {
+  var q = $('#flavourSearch').value.trim();
+  var html = matches().map(function (f) {
+    var cur = !!doorEdit.pick && doorEdit.pick.id === f.id, note = whereNote(f);
+    return '<button type="button" class="pick' + (cur ? ' current' : '') + '" role="option" aria-selected="' + cur + '" data-pick="' + f.id + '">' +
+      tileHtml(f, { tag: 'span', noName: true }) + '<span class="pname">' + esc(f.name) + (note ? '<small>' + note + '</small>' : '') + '</span></button>';
+  }).join('');
+  if (q && !exactMatch()) {
+    html += '<button type="button" class="pick add" data-add><span class="plus" aria-hidden="true">+</span>' +
+      '<span class="pname"><span>Add &ldquo;' + esc(q) + '&rdquo;</span><small>Not in the list yet: a new flavour</small></span></button>';
+  }
+  $('#picks').innerHTML = html ||
+    '<p class="muted picks-empty">' + (state.flavours.length ? 'Nothing matches.' : 'No flavours yet. Type the name of the one behind this door.') + '</p>';
+}
+
+function choose(pick) {
+  if (pick.name === '') return;
+  doorEdit.pick = pick;
+  doorEdit.picking = false;
+  renderPick();
+}
+function repick() {
+  doorEdit.picking = true;
+  renderPick();
+  $('#flavourSearch').focus();
+}
+
+$('#flavourSearch').oninput = renderPicks;
+$('#flavourSearch').onkeydown = function (ev) {
+  if (ev.key !== 'Enter') return;
+  ev.preventDefault();
+  var q = ev.target.value.trim();
+  var exact = exactMatch(), list = matches();
+  if (exact) choose({ id: exact.id });
+  else if (q && list.length === 0) choose({ name: q });
+  else if (list.length === 1) choose({ id: list[0].id });
+};
+
+/* Flavours are shared: renaming one renames it for both of you. */
+async function renameFlavour() {
+  var f = pickedFlavour();
+  if (!f) return;
+  var name = prompt('Rename this flavour (for both of you)', f.name);
+  if (name === null || !name.trim() || name.trim() === f.name) return;
+  try {
+    var updated = (await req('PATCH', '/api/flavours/' + f.id, { json: { name: name.trim() } })).flavour;
+    state.flavours = state.flavours.map(function (x) { return x.id === f.id ? updated : x; });
+    renderPick();
+    toast('Renamed to ' + updated.name);
+  } catch (e) { toast(e.message, true); }
+}
+
+/* A new flavour; if one by that name turned up meanwhile, that one. */
+async function addFlavour(name) {
+  try {
+    return (await req('POST', '/api/flavours', { json: { name: name } })).flavour;
+  } catch (e) {
+    if (e.status !== 409) throw e;
+    var all = (await req('GET', '/api/flavours')).flavours;
+    var same = all.find(function (f) { return f.name.toLowerCase() === name.toLowerCase(); });
+    if (!same) throw e;
+    return same;
+  }
 }
 
 function setPreview(src) {
@@ -901,38 +1109,40 @@ $$('.photo-file').forEach(function (input) {
 
 $('#doorForm').onsubmit = async function (ev) {
   ev.preventDefault();
-  var name = $('#doorName').value.trim();
-  var day = Number($('#doorDay').value);
-  if (!name) return;
+  var e = doorEdit;
+  if (!e.pick) {
+    toast('Pick the flavour behind this door, or type a new one', true);
+    $('#flavourSearch').focus();
+    return;
+  }
   var btn = $('#doorSave');
   btn.disabled = true;
   try {
-    var f = doorEdit.flavour;
-    if (!f) f = (await req('POST', '/api/flavours', { json: { day: day, name: name } })).flavour;
-    else if (f.name !== name || f.day !== day) f = (await req('PATCH', '/api/flavours/' + f.id, { json: { day: day, name: name } })).flavour;
-    if (doorEdit.file) {
-      var blob = await shrink(doorEdit.file);
+    var f = e.pick.id ? pickedFlavour() : await addFlavour(e.pick.name);
+    await req('PUT', '/api/users/' + me().id + '/doors/' + e.day, { json: { flavourId: f.id, notes: $('#doorNotes').value } });
+    if (e.file) {
+      var blob = await shrink(e.file);
       await req('POST', '/api/flavours/' + f.id + '/image', { body: blob, headers: { 'content-type': blob.type || 'image/jpeg' } });
     }
     $('#doorDlg').close();
-    toast('Saved door ' + day);
+    toast('Saved door ' + e.day);
     await reload();
-  } catch (e) {
-    toast(e.message, true);
+  } catch (err) {
+    toast(err.message, true);
   } finally {
     btn.disabled = false;
   }
 };
 
 $('#doorDelete').onclick = async function () {
-  var f = doorEdit && doorEdit.flavour;
-  if (!f || !confirm('Delete door ' + f.day + ' (' + f.name + ')? It leaves both tier lists too.')) return;
+  var e = doorEdit, f = e && e.door && flavour(e.door.flavourId);
+  if (!e || !e.door || !confirm('Empty door ' + e.day + (f ? ' (' + f.name + ')' : '') + '? It leaves your tier list too.')) return;
   try {
-    await req('DELETE', '/api/flavours/' + f.id);
+    await req('DELETE', '/api/users/' + me().id + '/doors/' + e.day);
     $('#doorDlg').close();
-    toast('Deleted door ' + f.day);
+    toast('Emptied door ' + e.day);
     await reload();
-  } catch (e) { toast(e.message, true); }
+  } catch (err) { toast(err.message, true); }
 };
 
 /* ---------- you ---------- */
@@ -975,15 +1185,21 @@ $('#meForm').onsubmit = async function (ev) {
 
 async function load() {
   var r = await Promise.all([req('GET', '/api/me'), req('GET', '/api/users'), req('GET', '/api/flavours')]);
-  var lists = await Promise.all(r[1].users.map(function (u) { return req('GET', '/api/users/' + u.id + '/rankings'); }));
+  var per = await Promise.all(r[1].users.map(function (u) {
+    return Promise.all([req('GET', '/api/users/' + u.id + '/rankings'), req('GET', '/api/users/' + u.id + '/doors')]);
+  }));
   state.me = r[0];
   state.users = r[1].users;
   state.flavours = r[2].flavours;
   state.tiers = {};
+  state.doors = {};
   state.users.forEach(function (u, i) {
     var t = emptyTiers();
-    lists[i].rankings.forEach(function (e) { t[e.tier].push(e.flavourId); });
+    per[i][0].rankings.forEach(function (e) { t[e.tier].push(e.flavourId); });
     state.tiers[u.id] = t;
+    var ds = {};
+    per[i][1].doors.forEach(function (d) { ds[d.day] = { day: d.day, flavourId: d.flavourId, notes: d.notes }; });
+    state.doors[u.id] = ds;
   });
   if (state.selected !== null && !flavour(state.selected)) state.selected = null;
 }
