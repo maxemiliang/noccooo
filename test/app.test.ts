@@ -455,8 +455,48 @@ describe('tier lists and compare', () => {
     }
     expect(partial.spearman).toBeNull()
     const byId = new Map(partial.entries.map(e => [e.flavour.id, e]))
-    expect(byId.get(F2)).toMatchObject({ tierB: 'A', rankB: 1, diff: 1 })
+    // F2 is the only can both placed, so it's #1 for both among the shared ones
+    expect(byId.get(F2)).toMatchObject({ tierB: 'A', rankB: 1, diff: 0 })
     expect(byId.get(F1)).toMatchObject({ tierB: null, rankB: null, diff: null })
+  })
+
+  it('compares only over the cans both placed', async () => {
+    const alice = await userId(ALICE)
+    const bob = await userId(BOB)
+    // Alice has a can Bob doesn't, ranked between the shared ones; same order otherwise.
+    const extra = await call('POST', '/api/flavours', { json: { name: 'Only Alice has it' } })
+    const extraId = ((await extra.json()) as { flavour: { id: number } }).flavour.id
+    await setDoor(ALICE, 10, extraId)
+    await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { S: [F1, extraId], B: [F2], F: [F3] } } })
+    await call('PUT', `/api/users/${bob}/rankings`, { as: BOB, json: { tiers: { S: [F1], A: [F2], F: [F3] } } })
+
+    type Body = {
+      spearman: number | null
+      bothPlaced: number
+      sameTier: number
+      entries: { flavour: { id: number }; rankA: number | null; diff: number | null }[]
+      biggestDisagreements: { flavour: { id: number }; diff: number }[]
+    }
+    let body = (await (await call('GET', `/api/compare?a=${alice}&b=${bob}`)).json()) as Body
+    expect(body.spearman).toBe(1)
+    expect(body.bothPlaced).toBe(3)
+    expect(body.sameTier).toBe(2)
+    const byId = new Map(body.entries.map(e => [e.flavour.id, e]))
+    expect(byId.get(F3)).toMatchObject({ rankA: 4, diff: 0 })
+    expect(byId.get(extraId)).toMatchObject({ diff: null })
+    // Same order, one tier apart: still the only disagreement
+    expect(body.biggestDisagreements.map(e => e.flavour.id)).toEqual([F2])
+
+    // Reversed shared order stays within [-1, 1]
+    await call('PUT', `/api/users/${bob}/rankings`, { as: BOB, json: { tiers: { S: [F3], A: [F2], F: [F1] } } })
+    body = (await (await call('GET', `/api/compare?a=${alice}&b=${bob}`)).json()) as Body
+    expect(body.spearman).toBe(-1)
+    // Widest tier gap first: S vs F for F1 and F3, then B vs A for F2
+    const ids = body.biggestDisagreements.map(e => e.flavour.id)
+    expect(ids.slice(0, 2).sort()).toEqual([F1, F3].sort())
+    expect(ids[2]).toBe(F2)
+
+    await call('DELETE', `/api/flavours/${extraId}`)
   })
 
   it('deleting a flavour takes it out of tier lists and calendars', async () => {

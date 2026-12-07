@@ -123,20 +123,31 @@ rankingsApi.get('/compare', async c => {
     listRankings(c, b),
     c.env.DB.db.select().from(flavours).orderBy(asc(sql`lower(${flavours.name})`), asc(flavours.id))
   ])
+  // Each rater ranks only what's behind their own doors, so the two lists cover different
+  // flavours. Spearman needs both sides ranked 1..n over the same set: renumber each list
+  // keeping only the flavours both placed, in that rater's order.
+  const inBoth = (r: RankingEntry, other: RankingEntry[]) => other.some(o => o.flavourId === r.flavourId)
+  const commonRank = (list: RankingEntry[], other: RankingEntry[]) =>
+    new Map(list.filter(r => inBoth(r, other)).map((r, i) => [r.flavourId, i + 1]))
+  const commonA = commonRank(rankA, rankB)
+  const commonB = commonRank(rankB, rankA)
   const byA = new Map(rankA.map(r => [r.flavourId, r]))
   const byB = new Map(rankB.map(r => [r.flavourId, r]))
 
   const entries = allFlavours.map(f => {
     const ea = byA.get(f.id)
     const eb = byB.get(f.id)
-    const diff = ea && eb ? Math.abs(ea.rank - eb.rank) : null
+    const ca = commonA.get(f.id)
+    const cb = commonB.get(f.id)
     return {
       flavour: flavourJson(f),
       tierA: ea?.tier ?? null,
       tierB: eb?.tier ?? null,
       rankA: ea?.rank ?? null,
       rankB: eb?.rank ?? null,
-      diff
+      // Rank gap among the flavours both placed; null unless both did.
+      diff: ca && cb ? Math.abs(ca - cb) : null,
+      tierGap: ea && eb ? Math.abs(TIERS.indexOf(ea.tier) - TIERS.indexOf(eb.tier)) : null
     }
   })
 
@@ -144,12 +155,17 @@ rankingsApi.get('/compare', async c => {
   const n = both.length
   let spearman: number | null = null
   if (n >= 2) {
-    const sumD2 = both.reduce((sum, e) => sum + (e.rankA! - e.rankB!) ** 2, 0)
+    const sumD2 = both.reduce((sum, e) => sum + e.diff! ** 2, 0)
     spearman = Math.round((1 - (6 * sumD2) / (n * (n * n - 1))) * 10000) / 10000
   }
 
   const sameTier = both.filter(e => e.tierA === e.tierB).length
-  const biggestDisagreements = [...both].filter(e => e.diff! > 0).sort((x, y) => y.diff! - x.diff!).slice(0, 5)
+  // The page shows tiers, so a disagreement is a different tier: widest tier gap first,
+  // then the rank gap.
+  const biggestDisagreements = both
+    .filter(e => e.tierGap! > 0)
+    .sort((x, y) => y.tierGap! - x.tierGap! || y.diff! - x.diff!)
+    .slice(0, 5)
 
   return c.json({
     a: { id: userA.id, name: userA.name },
