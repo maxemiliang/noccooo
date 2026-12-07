@@ -7,6 +7,6 @@ resources:
 - functions.yaml
 # The deploy workflow replaces app with the image it built, pinned by digest.
 images:
-- digest: sha256:f013c3a12a97183b7412b480ccb6480b3429e89ceafbe489686988f5c7b16506
+- digest: sha256:8b967573fc59faba345a4e2df6ba119c36d75e7b91574bda2730bec86fc2d94f
   name: app
   newName: registry.gronblom.dev/noccooo/noccooo
