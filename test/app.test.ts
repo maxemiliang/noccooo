@@ -1,13 +1,18 @@
 import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet, type CryptoKey } from 'jose'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
 import { app, type Env } from '../src/app'
 import { accessAuth, authFromEnv, parseRaters } from '../src/auth'
 import { createDb } from '../src/db'
 import { doors, flavours, rankings, users } from '../src/db/schema'
 
-// A real Postgres (make test starts one and sets TEST_DATABASE_URL); createDb applies
-// the pending migrations, which the tests then exercise through the app. Auth is the real
-// Cloudflare Access verifier, with a local signing key standing in for the team's.
+// Expect tests: each scenario drives the app through its HTTP API and snapshots a readable
+// transcript of what it sent and got back. To accept a changed transcript, run
+// `make test-db` and then `TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55435/postgres pnpm test -u`,
+// and read the diff.
+//
+// A real Postgres (make test starts one and sets TEST_DATABASE_URL); createDb applies the
+// pending migrations. Auth is the real Cloudflare Access verifier, with a local signing key
+// standing in for the team's. The scenarios build on each other and run in order.
 const TEAM = 'https://noccooo-test.cloudflareaccess.com'
 const AUD = 'test-aud-tag'
 let env: Env
@@ -51,33 +56,7 @@ function accessJwt(email: string, opts: JwtOpts = {}) {
     .sign(opts.key ?? signingKey)
 }
 
-/** `as` defaults to Alice; `anon` sends no Access token at all. */
-type CallOpts = {
-  json?: unknown
-  body?: string | Uint8Array
-  as?: string
-  anon?: boolean
-  jwt?: string
-  headers?: Record<string, string>
-}
-
-async function call(method: string, path: string, opts: CallOpts = {}) {
-  const headers: Record<string, string> = { ...opts.headers }
-  const jwt = opts.jwt ?? (opts.anon ? undefined : await accessJwt(opts.as ?? ALICE))
-  if (jwt) headers['cf-access-jwt-assertion'] = jwt
-  let body: string | Uint8Array | undefined
-  if (opts.json !== undefined) {
-    headers['content-type'] = 'application/json'
-    body = JSON.stringify(opts.json)
-  } else if (opts.body !== undefined) {
-    body = opts.body
-  }
-  return app.fetch(new Request(`http://localhost${path}`, { method, headers, body }), env)
-}
-
-const ALICE = 'alice@noccooo.dev'
-const BOB = 'bob@noccooo.dev'
-const EVE = 'eve@noccooo.dev'
+const PEOPLE = { alice: 'alice@noccooo.dev', bob: 'bob@noccooo.dev', eve: 'eve@noccooo.dev' }
 
 // 1x1 transparent PNG
 const PNG = Buffer.from(
@@ -85,466 +64,546 @@ const PNG = Buffer.from(
   'base64'
 )
 
-describe('noccooo base', () => {
-  it('answers /health once the database is up', async () => {
-    const res = await call('GET', '/health', { anon: true })
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as { status: string; database: string }
-    expect(body.status).toBe('ok')
-    expect(body.database).toContain('PostgreSQL')
-  })
+// ---- Transcript -------------------------------------------------------------------------
 
-  it('serves the app page at / and its script parses', async () => {
-    const res = await call('GET', '/', { as: ALICE })
-    expect(res.status).toBe(200)
-    expect(res.headers.get('content-type')).toContain('text/html')
-    const html = await res.text()
-    expect(html).toContain('noccooo')
-    const script = html.match(/<script>([\s\S]*)<\/script>/)
-    expect(script).toBeTruthy()
-    // Parses (does not run) — catches broken escaping in src/page.ts
-    new Function(script![1]!)
-  })
-
-  it('answers 404 for unknown routes', async () => {
-    const res = await call('GET', '/nope', { as: ALICE })
-    expect(res.status).toBe(404)
-  })
+const log: string[] = []
+beforeEach(() => {
+  log.length = 0
 })
+const transcript = () => log.join('\n')
 
-describe('Cloudflare Access auth', () => {
-  it('lets /health through without Access (the cluster probe)', async () => {
-    expect((await call('GET', '/health', { anon: true })).status).toBe(200)
-  })
-
-  it('rejects requests without a valid Access token', async () => {
-    expect((await call('GET', '/', { anon: true })).status).toBe(401)
-    expect((await call('GET', '/api/flavours', { anon: true })).status).toBe(401)
-    expect((await call('GET', '/api/me', { jwt: 'not.a.jwt' })).status).toBe(401)
-    expect((await call('GET', '/api/me', { jwt: await accessJwt(ALICE, { aud: 'other-app' }) })).status).toBe(401)
-    expect((await call('GET', '/api/me', { jwt: await accessJwt(ALICE, { iss: 'https://evil.cloudflareaccess.com' }) })).status).toBe(401)
-    expect((await call('GET', '/api/me', { jwt: await accessJwt(ALICE, { exp: Math.floor(Date.now() / 1000) - 60 }) })).status).toBe(401)
-    expect((await call('GET', '/api/me', { jwt: await accessJwt(ALICE, { key: otherKey }) })).status).toBe(401)
-    // The plain email header Access also sends is never trusted on its own
-    expect((await call('GET', '/api/me', { anon: true, headers: { 'cf-access-authenticated-user-email': ALICE } })).status).toBe(401)
-  })
-
-  it('fails closed when auth is not configured', async () => {
-    const unconfigured: Env = { DB: env.DB, AUTH: authFromEnv({}) }
-    const res = await app.fetch(new Request('http://localhost/api/me'), unconfigured)
-    expect(res.status).toBe(503)
-    expect(((await res.json()) as { error: string }).error).toBe('auth_unconfigured')
-  })
-
-  it('makes the first two people raters, named after their email', async () => {
-    const res = await call('GET', '/api/me', { as: 'Alice@Noccooo.dev' })
-    expect(res.status).toBe(200)
-    const me = (await res.json()) as { email: string; user: { id: number; name: string; email: string } | null; dev: boolean }
-    expect(me.email).toBe(ALICE)
-    expect(me.user).toMatchObject({ name: 'Alice', email: ALICE })
-    expect(me.dev).toBe(false)
-
-    // Same person again: same row
-    const again = (await (await call('GET', '/api/me', { as: ALICE })).json()) as { user: { id: number } }
-    expect(again.user.id).toBe(me.user!.id)
-
-    const bob = (await (await call('GET', '/api/me', { as: BOB })).json()) as { user: { name: string } | null }
-    expect(bob.user?.name).toBe('Bob')
-  })
-
-  it('a third person is a viewer: can read, cannot write', async () => {
-    const eve = (await (await call('GET', '/api/me', { as: EVE })).json()) as { user: unknown }
-    expect(eve.user).toBeNull()
-    expect((await call('GET', '/api/flavours', { as: EVE })).status).toBe(200)
-    expect((await call('GET', '/', { as: EVE })).status).toBe(200)
-    expect((await call('POST', '/api/flavours', { as: EVE, json: { name: 'x' } })).status).toBe(403)
-    expect((await call('PATCH', '/api/me', { as: EVE, json: { name: 'Eve' } })).status).toBe(403)
-
-    const { users } = (await (await call('GET', '/api/users', { as: EVE })).json()) as { users: { email: string }[] }
-    expect(users.map(u => u.email)).toEqual([ALICE, BOB])
-  })
-
-  it('raters rename themselves', async () => {
-    const res = await call('PATCH', '/api/me', { as: ALICE, json: { name: '  Alice G  ' } })
-    expect(res.status).toBe(200)
-    expect(((await res.json()) as { user: { name: string } }).user.name).toBe('Alice G')
-    expect((await call('PATCH', '/api/me', { as: ALICE, json: { name: '' } })).status).toBe(422)
-    await call('PATCH', '/api/me', { as: ALICE, json: { name: 'Alice' } })
-  })
-
-  it('reads one user, 404 for unknown ones', async () => {
-    const { users } = (await (await call('GET', '/api/users', { as: ALICE })).json()) as { users: { id: number }[] }
-    expect((await call('GET', `/api/users/${users[0]!.id}`, { as: ALICE })).status).toBe(200)
-    expect((await call('GET', '/api/users/999999', { as: ALICE })).status).toBe(404)
-  })
-})
-
-describe('flavours and pictures', () => {
-  let f1: number, f2: number, f3: number
-
-  it('creates flavours with unique names and validates input', async () => {
-    const created = await call('POST', '/api/flavours', { as: ALICE, json: { name: '  Peppermint ' } })
-    expect(created.status).toBe(201)
-    const body = (await created.json()) as { flavour: { id: number; name: string } }
-    expect(body.flavour.name).toBe('Peppermint')
-    f1 = body.flavour.id
-
-    // Names are unique, ignoring case
-    expect((await call('POST', '/api/flavours', { as: ALICE, json: { name: 'peppermint' } })).status).toBe(409)
-    expect((await call('POST', '/api/flavours', { as: ALICE, json: { name: '  ' } })).status).toBe(422)
-    expect((await call('POST', '/api/flavours', { as: ALICE, json: {} })).status).toBe(422)
-
-    for (const name of ['Salted caramel', 'Gingerbread']) {
-      const res = await call('POST', '/api/flavours', { as: BOB, json: { name } })
-      expect(res.status).toBe(201)
-      const id = ((await res.json()) as { flavour: { id: number } }).flavour.id
-      if (name === 'Salted caramel') f2 = id
-      else f3 = id
-    }
-
-    const list = await call('GET', '/api/flavours')
-    const { flavours } = (await list.json()) as { flavours: { name: string; hasImage: boolean; day?: number }[] }
-    expect(flavours.map(f => f.name)).toEqual(['Gingerbread', 'Peppermint', 'Salted caramel'])
-    expect(flavours.every(f => f.hasImage === false && f.day === undefined)).toBe(true)
-
-    expect((await call('GET', `/api/flavours/${f1}`)).status).toBe(200)
-    expect((await call('GET', '/api/flavours/999999')).status).toBe(404)
-  })
-
-  it('renames a flavour and rejects a taken name', async () => {
-    const renamed = await call('PATCH', `/api/flavours/${f1}`, { as: ALICE, json: { name: 'Peppermint bark' } })
-    expect(renamed.status).toBe(200)
-    const { flavour } = (await renamed.json()) as { flavour: { name: string } }
-    expect(flavour.name).toBe('Peppermint bark')
-    expect((await call('PATCH', `/api/flavours/${f1}`, { as: ALICE, json: { name: 'GINGERBREAD' } })).status).toBe(409)
-  })
-
-  it('stores and serves the picture', async () => {
-    expect(
-      (await call('POST', `/api/flavours/${f1}/image`, { as: ALICE, body: PNG, headers: { 'content-type': 'image/png' } })).status
-    ).toBe(200)
-
-    const img = await call('GET', `/api/flavours/${f1}/image`)
-    expect(img.status).toBe(200)
-    expect(img.headers.get('content-type')).toBe('image/png')
-    expect(Buffer.from(await img.arrayBuffer()).equals(PNG)).toBe(true)
-
-    const listed = (await (await call('GET', '/api/flavours')).json()) as { flavours: { id: number; hasImage: boolean; imageUrl: string | null }[] }
-    const me = listed.flavours.find(f => f.id === f1)!
-    expect(me.hasImage).toBe(true)
-    expect(me.imageUrl).toBe(`/api/flavours/${f1}/image`)
-
-    // no picture yet on f2
-    expect((await call('GET', `/api/flavours/${f2}/image`)).status).toBe(404)
-  })
-
-  it('rejects bad pictures', async () => {
-    expect(
-      (await call('POST', `/api/flavours/${f2}/image`, { as: ALICE, body: 'hello', headers: { 'content-type': 'text/plain' } })).status
-    ).toBe(415)
-    expect(
-      (await call('POST', `/api/flavours/${f2}/image`, {
-        as: ALICE,
-        body: Buffer.alloc(5 * 1024 * 1024 + 1),
-        headers: { 'content-type': 'image/png' }
-      })).status
-    ).toBe(413)
-    expect((await call('POST', `/api/flavours/${f2}/image`, { as: EVE, body: PNG, headers: { 'content-type': 'image/png' } })).status).toBe(403)
-  })
-
-  it('deletes a flavour', async () => {
-    const created = await call('POST', '/api/flavours', { as: ALICE, json: { name: 'Temporary' } })
-    const id = ((await created.json()) as { flavour: { id: number } }).flavour.id
-    expect((await call('DELETE', `/api/flavours/${id}`, { as: EVE })).status).toBe(403)
-    expect((await call('DELETE', `/api/flavours/${id}`, { as: ALICE })).status).toBe(204)
-    expect((await call('GET', `/api/flavours/${id}`)).status).toBe(404)
-  })
-
-  it('keeps the three flavours for the ranking tests', () => {
-    expect([f1, f2, f3].every(id => Number.isSafeInteger(id) && id > 0)).toBe(true)
-  })
-})
-
-// Doors, tier lists and compare need the flavours from the describe above; keep them in module scope.
-let F1 = 0, F2 = 0, F3 = 0
-
-type RankingRow = { flavourId: number; rank: number; tier: string }
-type DoorRow = { day: number; flavourId: number; notes: string; flavour: { name: string } }
-
-async function flavourIds() {
-  const list = (await (await call('GET', '/api/flavours')).json()) as { flavours: { id: number; name: string }[] }
-  const byName = new Map(list.flavours.map(f => [f.name, f.id]))
-  F1 = byName.get('Peppermint bark')!
-  F2 = byName.get('Salted caramel')!
-  F3 = byName.get('Gingerbread')!
+/**
+ * Database ids differ between runs, so requests name them: `{alice}` and `{pepp}` in a path
+ * or as a JSON string value stand for the ids remembered under those names.
+ */
+const ids: Record<string, number> = {}
+function idOf(name: string) {
+  const id = ids[name]
+  if (id === undefined) throw new Error(`no id remembered as {${name}}`)
+  return id
 }
 
-async function userId(email: string): Promise<number> {
-  const { users } = (await (await call('GET', '/api/users')).json()) as { users: { id: number; email: string }[] }
-  return users.find(u => u.email === email)!.id
+/** Responses show users as u1, u2… in the order first seen, so "the same row" stays visible. */
+const userAliases = new Map<number, string>()
+const userAlias = (id: number) => {
+  if (!userAliases.has(id)) userAliases.set(id, `u${userAliases.size + 1}`)
+  return userAliases.get(id)!
 }
 
-async function doorsOf(email: string): Promise<DoorRow[]> {
-  return ((await (await call('GET', `/api/users/${await userId(email)}/doors`, { as: EVE })).json()) as { doors: DoorRow[] }).doors
+type Req = {
+  /** Whose Access token (default alice); `email` for any other address. */
+  as?: keyof typeof PEOPLE
+  email?: string
+  /** No token at all, or this one, described in the transcript by `label`. */
+  anon?: boolean
+  jwt?: string
+  label?: string
+  headers?: Record<string, string>
+  json?: unknown
+  body?: string | Uint8Array
+  type?: string
+  env?: Env
 }
 
-const setDoor = async (email: string, day: number, flavourId: number, notes?: string) =>
-  call('PUT', `/api/users/${await userId(email)}/doors/${day}`, { as: email, json: { flavourId, notes } })
+/** Send a request, add a line for it to the transcript and return the JSON body (if any). */
+async function req(method: string, path: string, opts: Req = {}): Promise<any> {
+  const headers: Record<string, string> = { ...opts.headers }
+  const jwt = opts.anon ? undefined : (opts.jwt ?? (await accessJwt(opts.email ?? PEOPLE[opts.as ?? 'alice'])))
+  if (jwt) headers['cf-access-jwt-assertion'] = jwt
 
-describe('doors: each rater their own calendar', () => {
-  beforeAll(flavourIds)
+  let body: string | Uint8Array | undefined
+  let sent = ''
+  if (opts.json !== undefined) {
+    // Long strings are shortened in the transcript only.
+    const raw = JSON.stringify(opts.json)
+    const short = JSON.stringify(opts.json, (_, v) => (typeof v === 'string' && v.length > 40 ? `${v.slice(0, 8)}… (${v.length} chars)` : v))
+    headers['content-type'] = 'application/json'
+    body = raw.replace(/"\{(\w+)\}"/g, (_, name: string) => String(idOf(name)))
+    sent = ' ' + short.replace(/"(\{\w+\})"/g, '$1')
+  } else if (opts.body !== undefined) {
+    headers['content-type'] = opts.type ?? 'application/octet-stream'
+    body = opts.body
+    sent = ` <${headers['content-type']}, ${typeof body === 'string' ? body.length : body.byteLength} bytes>`
+  }
 
-  it('puts flavours behind doors, in a different order per rater, with notes', async () => {
-    const res = await setDoor(ALICE, 1, F1, '  minty, a bit sweet ')
-    expect(res.status).toBe(200)
-    expect(((await res.json()) as { door: DoorRow }).door).toMatchObject({ day: 1, flavourId: F1, notes: 'minty, a bit sweet' })
-    expect((await setDoor(ALICE, 2, F2)).status).toBe(200)
-    expect((await setDoor(ALICE, 3, F3)).status).toBe(200)
-    expect((await setDoor(BOB, 1, F3, 'Mystery can: pear?')).status).toBe(200)
-    expect((await setDoor(BOB, 2, F1)).status).toBe(200)
-    expect((await setDoor(BOB, 5, F2)).status).toBe(200)
+  const url = 'http://localhost' + path.replace(/\{(\w+)\}/g, (_, name: string) => String(idOf(name)))
+  const res = await app.fetch(new Request(url, { method, headers, body }), opts.env ?? env)
 
-    expect((await doorsOf(ALICE)).map(d => [d.day, d.flavourId, d.notes])).toEqual([
-      [1, F1, 'minty, a bit sweet'],
-      [2, F2, ''],
-      [3, F3, '']
-    ])
-    expect((await doorsOf(BOB)).map(d => [d.day, d.flavour.name, d.notes])).toEqual([
-      [1, 'Gingerbread', 'Mystery can: pear?'],
-      [2, 'Peppermint bark', ''],
-      [5, 'Salted caramel', '']
-    ])
+  const type = res.headers.get('content-type') ?? ''
+  const bytes = Buffer.from(await res.arrayBuffer())
+  let json: unknown
+  let shown: string
+  if (type.includes('application/json')) {
+    json = JSON.parse(bytes.toString('utf8'))
+    shown = show(json)
+  } else if (type.includes('text/html')) {
+    // Parses (does not run) the page script: catches broken escaping in src/page.ts
+    const script = /<script>([\s\S]*)<\/script>/.exec(bytes.toString('utf8'))?.[1]
+    new Function(script ?? 'throw new Error("no script")')
+    shown = 'page, script parses'
+  } else {
+    shown = bytes.length ? `<${type}, ${bytes.length} bytes${bytes.equals(PNG) ? ', the PNG' : ''}>` : ''
+  }
 
-    // Notes alone change too
-    expect((await setDoor(ALICE, 2, F2, 'salty!')).status).toBe(200)
-    expect((await doorsOf(ALICE))[1]!.notes).toBe('salty!')
-  })
+  const who = opts.label ?? (opts.anon ? 'no token' : (opts.email ?? (opts.as && opts.as !== 'alice' ? opts.as : '')))
+  log.push(then(`${method} ${path}${who ? ` (${who})` : ''}${sent} → ${res.status}`, shown))
+  return json
+}
 
-  it('only the rater changes their doors; input is validated', async () => {
-    const alice = await userId(ALICE)
-    const put = (path: string, opts: CallOpts) => call('PUT', `/api/users/${alice}/doors/${path}`, opts)
-    expect((await put('1', { anon: true, json: { flavourId: F1 } })).status).toBe(401)
-    expect((await put('1', { as: BOB, json: { flavourId: F1 } })).status).toBe(403)
-    expect((await put('1', { as: EVE, json: { flavourId: F1 } })).status).toBe(403)
-    expect((await call('DELETE', `/api/users/${alice}/doors/1`, { as: BOB })).status).toBe(403)
-    expect((await put('25', { json: { flavourId: F1 } })).status).toBe(422)
-    expect((await put('0', { json: { flavourId: F1 } })).status).toBe(422)
-    expect((await put('1', { json: { flavourId: 999999 } })).status).toBe(422)
-    expect((await put('1', { json: { name: 'x' } })).status).toBe(422)
-    expect((await put('1', { json: { flavourId: F1, notes: 'x'.repeat(2001) } })).status).toBe(422)
-    expect((await call('PUT', '/api/users/999999/doors/1', { json: { flavourId: F1 } })).status).toBe(404)
-  })
+/** A heading line in the transcript. */
+const note = (text: string) => log.push(`-- ${text}`)
 
-  it('a flavour already behind another of your doors moves', async () => {
-    expect((await setDoor(ALICE, 4, F3)).status).toBe(200)
-    expect((await doorsOf(ALICE)).map(d => [d.day, d.flavourId])).toEqual([[1, F1], [2, F2], [4, F3]])
-    await setDoor(ALICE, 3, F3)
-    expect((await doorsOf(ALICE)).map(d => d.day)).toEqual([1, 2, 3])
-  })
+type J = any
 
-  it('a flavour that leaves your calendar leaves your tier list', async () => {
-    const alice = await userId(ALICE)
-    await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { S: [F1], A: [F2] } } })
-    // Door 1 now holds F3 (moved from door 3): F1 is no longer in Alice's calendar
-    await setDoor(ALICE, 1, F3)
-    let got = (await (await call('GET', `/api/users/${alice}/rankings`)).json()) as { rankings: RankingRow[] }
-    expect(got.rankings.map(r => r.flavourId)).toEqual([F2])
+/** `head` followed by `rest`: inline, or below it when `rest` is an indented list. */
+const then = (head: string, rest: string) => (!rest ? head : rest.startsWith('\n') ? head + rest : `${head} ${rest}`)
 
-    expect((await call('DELETE', `/api/users/${alice}/doors/2`)).status).toBe(204)
-    expect((await call('DELETE', `/api/users/${alice}/doors/2`)).status).toBe(404)
-    got = (await (await call('GET', `/api/users/${alice}/rankings`)).json()) as { rankings: RankingRow[] }
-    expect(got.rankings).toEqual([])
+const list = (items: J[], fmt: (x: J) => string) => (items.length ? items.map(x => '\n    ' + fmt(x)).join('') : '(none)')
 
-    // Back as it was
-    await setDoor(ALICE, 1, F1, 'minty, a bit sweet')
-    await setDoor(ALICE, 2, F2, 'salty!')
-    await setDoor(ALICE, 3, F3)
-    expect((await doorsOf(ALICE)).map(d => [d.day, d.flavourId])).toEqual([[1, F1], [2, F2], [3, F3]])
-    // Bob's calendar never moved
-    expect((await doorsOf(BOB)).map(d => [d.day, d.flavourId])).toEqual([[1, F3], [2, F1], [5, F2]])
-  })
-})
+const fmtUser = (u: J) => `${u.name}${u.email ? ` <${u.email}>` : ''} ${userAlias(u.id)}`
 
-describe('tier lists and compare', () => {
-  beforeAll(flavourIds)
+const fmtFlavour = (f: J) => {
+  const own = `/api/flavours/${f.id}/image`
+  if (f.hasImage) return `${f.name} +picture${f.imageUrl === own ? '' : ` at ${f.imageUrl}`}`
+  return f.imageUrl === null ? f.name : `${f.name} imageUrl ${f.imageUrl} without a picture`
+}
 
-  it('validates tier list writes', async () => {
-    const alice = await userId(ALICE)
-    const put = (opts: CallOpts) => call('PUT', `/api/users/${alice}/rankings`, opts)
-    expect((await put({ anon: true, json: { tiers: { S: [F1] } } })).status).toBe(401)
-    // Bob on Alice's tier list, and a viewer
-    expect((await put({ as: BOB, json: { tiers: { S: [F1] } } })).status).toBe(403)
-    expect((await put({ as: EVE, json: { tiers: { S: [F1] } } })).status).toBe(403)
-    expect((await put({ json: { tiers: { S: [F1], A: [F1] } } })).status).toBe(422)
-    expect((await put({ json: { tiers: { S: [999999] } } })).status).toBe(422)
-    // Only flavours behind your own doors
-    const other = await call('POST', '/api/flavours', { json: { name: 'Not in my calendar' } })
-    const otherId = ((await other.json()) as { flavour: { id: number } }).flavour.id
-    expect((await put({ json: { tiers: { S: [otherId] } } })).status).toBe(422)
-    await call('DELETE', `/api/flavours/${otherId}`)
-    expect((await put({ json: { tiers: { Z: [F1] } } })).status).toBe(422)
-    expect((await put({ json: { order: [F1] } })).status).toBe(422)
-    expect((await call('PUT', '/api/users/999999/rankings', { json: { tiers: {} } })).status).toBe(404)
-  })
+const fmtDoor = (d: J) => `${d.day}: ${d.flavour.name}${d.notes ? ` "${d.notes}"` : ''}${d.flavourId === d.flavour.id ? '' : ' (flavourId mismatch)'}`
 
-  it('replaces a tier list wholesale; ranks run in reading order', async () => {
-    const alice = await userId(ALICE)
-    const res = await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { A: [F3], C: [F1, F2] } } })
-    expect(res.status).toBe(200)
-    const { rankings } = (await res.json()) as { rankings: RankingRow[] }
-    expect(rankings.map(({ flavourId, rank, tier }) => ({ flavourId, rank, tier }))).toEqual([
-      { flavourId: F3, rank: 1, tier: 'A' },
-      { flavourId: F1, rank: 2, tier: 'C' },
-      { flavourId: F2, rank: 3, tier: 'C' }
-    ])
+const fmtRanking = (r: J) => `${r.tier} #${r.rank} ${r.flavour.name}${r.flavourId === r.flavour.id ? '' : ' (flavourId mismatch)'}`
 
-    const got = (await (await call('GET', `/api/users/${alice}/rankings`, { as: EVE })).json()) as { rankings: RankingRow[] }
-    expect(got.rankings.map(r => [r.flavourId, r.tier])).toEqual([[F3, 'A'], [F1, 'C'], [F2, 'C']])
+const fmtSide = (tier: string | null, rank: number | null) => (tier ? `${tier} #${rank}` : '-')
 
-    // Unplacing everything
-    const cleared = (await (await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: {} } })).json()) as { rankings: RankingRow[] }
-    expect(cleared.rankings).toEqual([])
-  })
-
-  it('compares two raters: spearman -1 for reversed lists', async () => {
-    const alice = await userId(ALICE)
-    const bob = await userId(BOB)
-    await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { S: [F1], B: [F2], F: [F3] } } })
-    await call('PUT', `/api/users/${bob}/rankings`, { as: BOB, json: { tiers: { S: [F3], B: [F2], D: [F1] } } })
-
-    expect((await call('GET', '/api/compare')).status).toBe(422)
-    expect((await call('GET', `/api/compare?a=${alice}&b=${alice}`)).status).toBe(422)
-    expect((await call('GET', `/api/compare?a=${alice}&b=999999`)).status).toBe(404)
-
-    const res = await call('GET', `/api/compare?a=${alice}&b=${bob}`)
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as {
-      spearman: number | null
-      bothPlaced: number
-      sameTier: number
-      entries: { flavour: { id: number }; tierA: string | null; tierB: string | null; rankA: number | null; rankB: number | null; diff: number | null }[]
-      biggestDisagreements: { flavour: { id: number }; diff: number }[]
-      a: { name: string }; b: { name: string }
-    }
-    expect(body.a.name).toBe('Alice')
-    expect(body.b.name).toBe('Bob')
-    expect(body.spearman).toBe(-1)
-    expect(body.bothPlaced).toBe(3)
-    expect(body.sameTier).toBe(1)
-    const byId = new Map(body.entries.map(e => [e.flavour.id, e]))
-    expect(byId.get(F1)).toMatchObject({ tierA: 'S', tierB: 'D', rankA: 1, rankB: 3, diff: 2 })
-    expect(byId.get(F2)).toMatchObject({ tierA: 'B', tierB: 'B', rankA: 2, rankB: 2, diff: 0 })
-    expect(byId.get(F3)).toMatchObject({ tierA: 'F', tierB: 'S', rankA: 3, rankB: 1, diff: 2 })
-    // Agreements aren't disagreements
-    expect(body.biggestDisagreements.map(e => e.diff)).toEqual([2, 2])
-  })
-
-  it('spearman 1 for identical lists, null when too few in common', async () => {
-    const alice = await userId(ALICE)
-    const bob = await userId(BOB)
-    await call('PUT', `/api/users/${bob}/rankings`, { as: BOB, json: { tiers: { S: [F1], B: [F2], F: [F3] } } })
-    let body = (await (await call('GET', `/api/compare?a=${alice}&b=${bob}`)).json()) as { spearman: number | null; sameTier: number }
-    expect(body.spearman).toBe(1)
-    expect(body.sameTier).toBe(3)
-
-    // Bob places only one flavour: not enough in common for rho
-    await call('PUT', `/api/users/${bob}/rankings`, { as: BOB, json: { tiers: { A: [F2] } } })
-    const partial = (await (await call('GET', `/api/compare?a=${alice}&b=${bob}`)).json()) as {
-      spearman: number | null
-      entries: { flavour: { id: number }; tierB: string | null; rankB: number | null; diff: number | null }[]
-    }
-    expect(partial.spearman).toBeNull()
-    const byId = new Map(partial.entries.map(e => [e.flavour.id, e]))
-    // F2 is the only can both placed, so it's #1 for both among the shared ones
-    expect(byId.get(F2)).toMatchObject({ tierB: 'A', rankB: 1, diff: 0 })
-    expect(byId.get(F1)).toMatchObject({ tierB: null, rankB: null, diff: null })
-  })
-
-  it('compares only over the cans both placed', async () => {
-    const alice = await userId(ALICE)
-    const bob = await userId(BOB)
-    // Alice has a can Bob doesn't, ranked between the shared ones; same order otherwise.
-    const extra = await call('POST', '/api/flavours', { json: { name: 'Only Alice has it' } })
-    const extraId = ((await extra.json()) as { flavour: { id: number } }).flavour.id
-    await setDoor(ALICE, 10, extraId)
-    await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { S: [F1, extraId], B: [F2], F: [F3] } } })
-    await call('PUT', `/api/users/${bob}/rankings`, { as: BOB, json: { tiers: { S: [F1], A: [F2], F: [F3] } } })
-
-    type Body = {
-      spearman: number | null
-      bothPlaced: number
-      sameTier: number
-      entries: { flavour: { id: number }; rankA: number | null; diff: number | null }[]
-      biggestDisagreements: { flavour: { id: number }; diff: number }[]
-    }
-    let body = (await (await call('GET', `/api/compare?a=${alice}&b=${bob}`)).json()) as Body
-    expect(body.spearman).toBe(1)
-    expect(body.bothPlaced).toBe(3)
-    expect(body.sameTier).toBe(2)
-    const byId = new Map(body.entries.map(e => [e.flavour.id, e]))
-    expect(byId.get(F3)).toMatchObject({ rankA: 4, diff: 0 })
-    expect(byId.get(extraId)).toMatchObject({ diff: null })
-    // Same order, one tier apart: still the only disagreement
-    expect(body.biggestDisagreements.map(e => e.flavour.id)).toEqual([F2])
-
-    // Reversed shared order stays within [-1, 1]
-    await call('PUT', `/api/users/${bob}/rankings`, { as: BOB, json: { tiers: { S: [F3], A: [F2], F: [F1] } } })
-    body = (await (await call('GET', `/api/compare?a=${alice}&b=${bob}`)).json()) as Body
-    expect(body.spearman).toBe(-1)
-    // Widest tier gap first: S vs F for F1 and F3, then B vs A for F2
-    const ids = body.biggestDisagreements.map(e => e.flavour.id)
-    expect(ids.slice(0, 2).sort()).toEqual([F1, F3].sort())
-    expect(ids[2]).toBe(F2)
-
-    await call('DELETE', `/api/flavours/${extraId}`)
-  })
-
-  it('deleting a flavour takes it out of tier lists and calendars', async () => {
-    const alice = await userId(ALICE)
-    const created = await call('POST', '/api/flavours', { json: { name: 'Short-lived' } })
-    const id = ((await created.json()) as { flavour: { id: number } }).flavour.id
-    await setDoor(ALICE, 20, id)
-    await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { S: [id, F1] } } })
-    expect((await call('DELETE', `/api/flavours/${id}`)).status).toBe(204)
-    const got = (await (await call('GET', `/api/users/${alice}/rankings`)).json()) as { rankings: RankingRow[] }
-    expect(got.rankings.map(r => r.flavourId)).toEqual([F1])
-    expect((await doorsOf(ALICE)).map(d => d.day)).toEqual([1, 2, 3])
-  })
-})
-
-describe('RATERS: configured raters and their names', () => {
-  // Same database and Access verifier, but with the raters named up front.
-  let configured: Env
-  beforeAll(() => {
-    configured = { ...env, RATERS: parseRaters('Maxi <Maxi@noccooo.dev>, Jabanan <janina@noccooo.dev>') }
-  })
-  const callConfigured = async (path: string, email: string) =>
-    app.fetch(
-      new Request(`http://localhost${path}`, { headers: { 'cf-access-jwt-assertion': await accessJwt(email) } }),
-      configured
+/** A response body, compactly, by its shape. */
+function show(b: J): string {
+  if (b.error) return `${b.error}: ${b.message}`
+  if (b.status) return `${b.status}, ${String(b.database).split(' ')[0]}`
+  if ('maxRaters' in b) return `${b.email}: ${b.user ? `rater ${fmtUser(b.user)}` : 'viewer'}, maxRaters ${b.maxRaters}, dev ${b.dev}`
+  if ('spearman' in b) {
+    return then(
+      `${b.a.name} vs ${b.b.name}: spearman ${b.spearman}, ${b.bothPlaced} both placed, ${b.sameTier} same tier`,
+      list(
+        b.entries,
+        (e: J) =>
+          `${e.flavour.name}: ${fmtSide(e.tierA, e.rankA)} | ${fmtSide(e.tierB, e.rankB)}` +
+          (e.diff === null ? '' : `, rank gap ${e.diff}, tier gap ${e.tierGap}`)
+      ) + then('\n  disagree most:', list(b.biggestDisagreements, (e: J) => e.flavour.name))
     )
+  }
+  if (b.rankings) return b.user ? then(`${b.user.name}:`, list(b.rankings, fmtRanking)) : list(b.rankings, fmtRanking)
+  if (b.user) return fmtUser(b.user)
+  if (b.users) return list(b.users, fmtUser)
+  if (b.flavour) return fmtFlavour(b.flavour)
+  if (b.flavours) return list(b.flavours, fmtFlavour)
+  if (b.door) return fmtDoor(b.door)
+  if (b.doors) return list(b.doors, fmtDoor)
+  return JSON.stringify(b)
+}
 
-  it('parses "Name <email>" lists and rejects malformed ones', () => {
-    expect(parseRaters(undefined)).toBeNull()
-    expect(parseRaters('  ')).toBeNull()
-    expect(parseRaters('Maxi <A@B.fi>,Janina<c@d.fi>')).toEqual([
-      { name: 'Maxi', email: 'a@b.fi' },
-      { name: 'Jabanan', email: 'c@d.fi' }
-    ])
-    expect(() => parseRaters('maxi@b.fi')).toThrow(/Name <email>/)
-    expect(() => parseRaters('A <a@b.fi>, B <b@b.fi>, C <c@b.fi>')).toThrow(/at most/)
-  })
+// ---- Scenarios --------------------------------------------------------------------------
 
-  it('creates the listed raters with their names; everyone else is a viewer', async () => {
-    const maxi = (await (await callConfigured('/api/me', 'maxi@noccooo.dev')).json()) as { user: { name: string } | null }
-    expect(maxi.user?.name).toBe('Maxi')
-    const janina = (await (await callConfigured('/api/me', 'janina@noccooo.dev')).json()) as { user: { name: string } | null }
-    expect(janina.user?.name).toBe('Jabanan')
-    // Alice has a row from before, but isn't on the list
-    const alice = (await (await callConfigured('/api/me', ALICE)).json()) as { user: unknown }
-    expect(alice.user).toBeNull()
+it('auth: Cloudflare Access, raters and viewers', async () => {
+  note('the cluster probe needs no Access; everything else does')
+  await req('GET', '/health', { anon: true })
+  await req('GET', '/', { anon: true })
+  await req('GET', '/api/flavours', { anon: true })
+  await req('GET', '/api/me', { jwt: 'not.a.jwt', label: 'garbage token' })
+  await req('GET', '/api/me', { jwt: await accessJwt(PEOPLE.alice, { aud: 'other-app' }), label: 'other audience' })
+  await req('GET', '/api/me', { jwt: await accessJwt(PEOPLE.alice, { iss: 'https://evil.cloudflareaccess.com' }), label: 'other issuer' })
+  await req('GET', '/api/me', { jwt: await accessJwt(PEOPLE.alice, { exp: Math.floor(Date.now() / 1000) - 60 }), label: 'expired' })
+  await req('GET', '/api/me', { jwt: await accessJwt(PEOPLE.alice, { key: otherKey }), label: 'other key' })
+  await req('GET', '/api/me', { anon: true, headers: { 'cf-access-authenticated-user-email': PEOPLE.alice }, label: 'email header only' })
+  await req('GET', '/api/me', { env: { DB: env.DB, AUTH: authFromEnv({}) }, label: 'auth not configured' })
 
-    const { users } = (await (await callConfigured('/api/users', ALICE)).json()) as { users: { name: string }[] }
-    expect(users.map(u => u.name)).toEqual(['Maxi', 'Jabanan'])
-  })
+  note('the first two people become raters, named after their email; the third is a viewer')
+  ids.alice = (await req('GET', '/api/me', { email: 'Alice@Noccooo.dev' })).user.id
+  await req('GET', '/api/me')
+  ids.bob = (await req('GET', '/api/me', { as: 'bob' })).user.id
+  await req('GET', '/api/me', { as: 'eve' })
+  await req('GET', '/', { as: 'eve' })
+  await req('GET', '/api/users', { as: 'eve' })
+  await req('POST', '/api/flavours', { as: 'eve', json: { name: 'x' } })
+  await req('PATCH', '/api/me', { as: 'eve', json: { name: 'Eve' } })
+
+  note('raters rename themselves')
+  await req('PATCH', '/api/me', { json: { name: '  Alice G  ' } })
+  await req('PATCH', '/api/me', { json: { name: '' } })
+  await req('PATCH', '/api/me', { json: { name: 'Alice' } })
+  await req('GET', '/api/users/{alice}')
+  await req('GET', '/api/users/999999')
+  await req('GET', '/nope')
+
+  expect(transcript()).toMatchInlineSnapshot(`
+    "-- the cluster probe needs no Access; everything else does
+    GET /health (no token) → 200 ok, PostgreSQL
+    GET / (no token) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/flavours (no token) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/me (garbage token) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/me (other audience) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/me (other issuer) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/me (expired) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/me (other key) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/me (email header only) → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    GET /api/me (auth not configured) → 503 auth_unconfigured: auth is not configured: set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD (or AUTH_DEV=1 locally)
+    -- the first two people become raters, named after their email; the third is a viewer
+    GET /api/me (Alice@Noccooo.dev) → 200 alice@noccooo.dev: rater Alice <alice@noccooo.dev> u1, maxRaters 2, dev false
+    GET /api/me → 200 alice@noccooo.dev: rater Alice <alice@noccooo.dev> u1, maxRaters 2, dev false
+    GET /api/me (bob) → 200 bob@noccooo.dev: rater Bob <bob@noccooo.dev> u2, maxRaters 2, dev false
+    GET /api/me (eve) → 200 eve@noccooo.dev: viewer, maxRaters 2, dev false
+    GET / (eve) → 200 page, script parses
+    GET /api/users (eve) → 200
+        Alice <alice@noccooo.dev> u1
+        Bob <bob@noccooo.dev> u2
+    POST /api/flavours (eve) {"name":"x"} → 403 forbidden: only the 2 raters can make changes; you're signed in as a viewer
+    PATCH /api/me (eve) {"name":"Eve"} → 403 forbidden: only the 2 raters can make changes; you're signed in as a viewer
+    -- raters rename themselves
+    PATCH /api/me {"name":"  Alice G  "} → 200 Alice G <alice@noccooo.dev> u1
+    PATCH /api/me {"name":""} → 422 invalid_input: invalid input
+    PATCH /api/me {"name":"Alice"} → 200 Alice <alice@noccooo.dev> u1
+    GET /api/users/{alice} → 200 Alice <alice@noccooo.dev> u1
+    GET /api/users/999999 → 404 not_found: no such user
+    GET /nope → 404 not_found: no such route"
+  `)
+})
+
+it('flavours and pictures', async () => {
+  ids.pepp = (await req('POST', '/api/flavours', { json: { name: '  Peppermint ' } })).flavour.id
+  await req('POST', '/api/flavours', { json: { name: 'peppermint' } })
+  await req('POST', '/api/flavours', { json: { name: '  ' } })
+  await req('POST', '/api/flavours', { json: {} })
+  ids.salt = (await req('POST', '/api/flavours', { as: 'bob', json: { name: 'Salted caramel' } })).flavour.id
+  ids.ginger = (await req('POST', '/api/flavours', { as: 'bob', json: { name: 'Gingerbread' } })).flavour.id
+  await req('GET', '/api/flavours')
+  await req('GET', '/api/flavours/{pepp}')
+  await req('GET', '/api/flavours/999999')
+  await req('PATCH', '/api/flavours/{pepp}', { json: { name: 'Peppermint bark' } })
+  await req('PATCH', '/api/flavours/{pepp}', { json: { name: 'GINGERBREAD' } })
+
+  note('pictures')
+  await req('POST', '/api/flavours/{pepp}/image', { body: PNG, type: 'image/png' })
+  await req('GET', '/api/flavours/{pepp}/image')
+  await req('GET', '/api/flavours/{salt}/image')
+  await req('POST', '/api/flavours/{salt}/image', { body: 'hello', type: 'text/plain' })
+  await req('POST', '/api/flavours/{salt}/image', { body: Buffer.alloc(5 * 1024 * 1024 + 1), type: 'image/png' })
+  await req('POST', '/api/flavours/{salt}/image', { as: 'eve', body: PNG, type: 'image/png' })
+  await req('GET', '/api/flavours')
+
+  note('deleting')
+  ids.temp = (await req('POST', '/api/flavours', { json: { name: 'Temporary' } })).flavour.id
+  await req('DELETE', '/api/flavours/{temp}', { as: 'eve' })
+  await req('DELETE', '/api/flavours/{temp}')
+  await req('GET', '/api/flavours/{temp}')
+
+  expect(transcript()).toMatchInlineSnapshot(`
+    "POST /api/flavours {"name":"  Peppermint "} → 201 Peppermint
+    POST /api/flavours {"name":"peppermint"} → 409 conflict: there is already a flavour with that name
+    POST /api/flavours {"name":"  "} → 422 invalid_input: invalid input
+    POST /api/flavours {} → 422 invalid_input: invalid input
+    POST /api/flavours (bob) {"name":"Salted caramel"} → 201 Salted caramel
+    POST /api/flavours (bob) {"name":"Gingerbread"} → 201 Gingerbread
+    GET /api/flavours → 200
+        Gingerbread
+        Peppermint
+        Salted caramel
+    GET /api/flavours/{pepp} → 200 Peppermint
+    GET /api/flavours/999999 → 404 not_found: no such flavour
+    PATCH /api/flavours/{pepp} {"name":"Peppermint bark"} → 200 Peppermint bark
+    PATCH /api/flavours/{pepp} {"name":"GINGERBREAD"} → 409 conflict: there is already a flavour with that name
+    -- pictures
+    POST /api/flavours/{pepp}/image <image/png, 70 bytes> → 200 Peppermint bark +picture
+    GET /api/flavours/{pepp}/image → 200 <image/png, 70 bytes, the PNG>
+    GET /api/flavours/{salt}/image → 404 not_found: no such flavour or it has no picture
+    POST /api/flavours/{salt}/image <text/plain, 5 bytes> → 415 unsupported_media_type: content-type must be one of image/png, image/jpeg, image/webp, image/gif, image/avif
+    POST /api/flavours/{salt}/image <image/png, 5242881 bytes> → 413 too_large: image must be at most 5 MiB
+    POST /api/flavours/{salt}/image (eve) <image/png, 70 bytes> → 403 forbidden: only the 2 raters can make changes; you're signed in as a viewer
+    GET /api/flavours → 200
+        Gingerbread
+        Peppermint bark +picture
+        Salted caramel
+    -- deleting
+    POST /api/flavours {"name":"Temporary"} → 201 Temporary
+    DELETE /api/flavours/{temp} (eve) → 403 forbidden: only the 2 raters can make changes; you're signed in as a viewer
+    DELETE /api/flavours/{temp} → 204
+    GET /api/flavours/{temp} → 404 not_found: no such flavour"
+  `)
+})
+
+it('doors: each rater their own calendar', async () => {
+  await req('PUT', '/api/users/{alice}/doors/1', { json: { flavourId: '{pepp}', notes: '  minty, a bit sweet ' } })
+  await req('PUT', '/api/users/{alice}/doors/2', { json: { flavourId: '{salt}' } })
+  await req('PUT', '/api/users/{alice}/doors/3', { json: { flavourId: '{ginger}' } })
+  await req('PUT', '/api/users/{bob}/doors/1', { as: 'bob', json: { flavourId: '{ginger}', notes: 'Mystery can: pear?' } })
+  await req('PUT', '/api/users/{bob}/doors/2', { as: 'bob', json: { flavourId: '{pepp}' } })
+  await req('PUT', '/api/users/{bob}/doors/5', { as: 'bob', json: { flavourId: '{salt}' } })
+  await req('PUT', '/api/users/{alice}/doors/2', { json: { flavourId: '{salt}', notes: 'salty!' } })
+  await req('GET', '/api/users/{alice}/doors', { as: 'eve' })
+  await req('GET', '/api/users/{bob}/doors', { as: 'eve' })
+
+  note('only the rater changes their doors; input is validated')
+  await req('PUT', '/api/users/{alice}/doors/1', { anon: true, json: { flavourId: '{pepp}' } })
+  await req('PUT', '/api/users/{alice}/doors/1', { as: 'bob', json: { flavourId: '{pepp}' } })
+  await req('PUT', '/api/users/{alice}/doors/1', { as: 'eve', json: { flavourId: '{pepp}' } })
+  await req('DELETE', '/api/users/{alice}/doors/1', { as: 'bob' })
+  await req('PUT', '/api/users/{alice}/doors/25', { json: { flavourId: '{pepp}' } })
+  await req('PUT', '/api/users/{alice}/doors/0', { json: { flavourId: '{pepp}' } })
+  await req('PUT', '/api/users/{alice}/doors/1', { json: { flavourId: 999999 } })
+  await req('PUT', '/api/users/{alice}/doors/1', { json: { name: 'x' } })
+  await req('PUT', '/api/users/{alice}/doors/1', { json: { flavourId: '{pepp}', notes: 'x'.repeat(2001) } })
+  await req('PUT', '/api/users/999999/doors/1', { json: { flavourId: '{pepp}' } })
+
+  note('a flavour already behind another of your doors moves')
+  await req('PUT', '/api/users/{alice}/doors/4', { json: { flavourId: '{ginger}' } })
+  await req('PUT', '/api/users/{alice}/doors/3', { json: { flavourId: '{ginger}' } })
+
+  note('a flavour that leaves your calendar leaves your tier list')
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { S: ['{pepp}'], A: ['{salt}'] } } })
+  await req('PUT', '/api/users/{alice}/doors/1', { json: { flavourId: '{ginger}' } })
+  await req('GET', '/api/users/{alice}/rankings')
+  await req('DELETE', '/api/users/{alice}/doors/2')
+  await req('DELETE', '/api/users/{alice}/doors/2')
+  await req('GET', '/api/users/{alice}/rankings')
+
+  note('back as it was; Bob’s calendar never moved')
+  await req('PUT', '/api/users/{alice}/doors/1', { json: { flavourId: '{pepp}', notes: 'minty, a bit sweet' } })
+  await req('PUT', '/api/users/{alice}/doors/2', { json: { flavourId: '{salt}', notes: 'salty!' } })
+  await req('PUT', '/api/users/{alice}/doors/3', { json: { flavourId: '{ginger}' } })
+  await req('GET', '/api/users/{alice}/doors')
+  await req('GET', '/api/users/{bob}/doors')
+
+  expect(transcript()).toMatchInlineSnapshot(`
+    "PUT /api/users/{alice}/doors/1 {"flavourId":{pepp},"notes":"  minty, a bit sweet "} → 200 1: Peppermint bark "minty, a bit sweet"
+    PUT /api/users/{alice}/doors/2 {"flavourId":{salt}} → 200 2: Salted caramel
+    PUT /api/users/{alice}/doors/3 {"flavourId":{ginger}} → 200 3: Gingerbread
+    PUT /api/users/{bob}/doors/1 (bob) {"flavourId":{ginger},"notes":"Mystery can: pear?"} → 200 1: Gingerbread "Mystery can: pear?"
+    PUT /api/users/{bob}/doors/2 (bob) {"flavourId":{pepp}} → 200 2: Peppermint bark
+    PUT /api/users/{bob}/doors/5 (bob) {"flavourId":{salt}} → 200 5: Salted caramel
+    PUT /api/users/{alice}/doors/2 {"flavourId":{salt},"notes":"salty!"} → 200 2: Salted caramel "salty!"
+    GET /api/users/{alice}/doors (eve) → 200
+        1: Peppermint bark "minty, a bit sweet"
+        2: Salted caramel "salty!"
+        3: Gingerbread
+    GET /api/users/{bob}/doors (eve) → 200
+        1: Gingerbread "Mystery can: pear?"
+        2: Peppermint bark
+        5: Salted caramel
+    -- only the rater changes their doors; input is validated
+    PUT /api/users/{alice}/doors/1 (no token) {"flavourId":{pepp}} → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    PUT /api/users/{alice}/doors/1 (bob) {"flavourId":{pepp}} → 403 forbidden: you can only change your own doors
+    PUT /api/users/{alice}/doors/1 (eve) {"flavourId":{pepp}} → 403 forbidden: only the 2 raters can make changes; you're signed in as a viewer
+    DELETE /api/users/{alice}/doors/1 (bob) → 403 forbidden: you can only change your own doors
+    PUT /api/users/{alice}/doors/25 {"flavourId":{pepp}} → 422 invalid_input: the door must be 1..24
+    PUT /api/users/{alice}/doors/0 {"flavourId":{pepp}} → 422 invalid_input: the door must be 1..24
+    PUT /api/users/{alice}/doors/1 {"flavourId":999999} → 422 invalid_input: no such flavour
+    PUT /api/users/{alice}/doors/1 {"name":"x"} → 422 invalid_input: invalid input
+    PUT /api/users/{alice}/doors/1 {"flavourId":{pepp},"notes":"xxxxxxxx… (2001 chars)"} → 422 invalid_input: invalid input
+    PUT /api/users/999999/doors/1 {"flavourId":{pepp}} → 404 not_found: no such user
+    -- a flavour already behind another of your doors moves
+    PUT /api/users/{alice}/doors/4 {"flavourId":{ginger}} → 200 4: Gingerbread
+    PUT /api/users/{alice}/doors/3 {"flavourId":{ginger}} → 200 3: Gingerbread
+    -- a flavour that leaves your calendar leaves your tier list
+    PUT /api/users/{alice}/rankings {"tiers":{"S":[{pepp}],"A":[{salt}]}} → 200
+        S #1 Peppermint bark
+        A #2 Salted caramel
+    PUT /api/users/{alice}/doors/1 {"flavourId":{ginger}} → 200 1: Gingerbread
+    GET /api/users/{alice}/rankings → 200 Alice:
+        A #1 Salted caramel
+    DELETE /api/users/{alice}/doors/2 → 204
+    DELETE /api/users/{alice}/doors/2 → 404 not_found: nothing behind that door yet
+    GET /api/users/{alice}/rankings → 200 Alice: (none)
+    -- back as it was; Bob’s calendar never moved
+    PUT /api/users/{alice}/doors/1 {"flavourId":{pepp},"notes":"minty, a bit sweet"} → 200 1: Peppermint bark "minty, a bit sweet"
+    PUT /api/users/{alice}/doors/2 {"flavourId":{salt},"notes":"salty!"} → 200 2: Salted caramel "salty!"
+    PUT /api/users/{alice}/doors/3 {"flavourId":{ginger}} → 200 3: Gingerbread
+    GET /api/users/{alice}/doors → 200
+        1: Peppermint bark "minty, a bit sweet"
+        2: Salted caramel "salty!"
+        3: Gingerbread
+    GET /api/users/{bob}/doors → 200
+        1: Gingerbread "Mystery can: pear?"
+        2: Peppermint bark
+        5: Salted caramel"
+  `)
+})
+
+it('tier lists and compare', async () => {
+  note('validation: your own list, only flavours behind your doors')
+  await req('PUT', '/api/users/{alice}/rankings', { anon: true, json: { tiers: { S: ['{pepp}'] } } })
+  await req('PUT', '/api/users/{alice}/rankings', { as: 'bob', json: { tiers: { S: ['{pepp}'] } } })
+  await req('PUT', '/api/users/{alice}/rankings', { as: 'eve', json: { tiers: { S: ['{pepp}'] } } })
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { S: ['{pepp}'], A: ['{pepp}'] } } })
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { S: [999999] } } })
+  ids.elsewhere = (await req('POST', '/api/flavours', { json: { name: 'Not in my calendar' } })).flavour.id
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { S: ['{elsewhere}'] } } })
+  await req('DELETE', '/api/flavours/{elsewhere}')
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { Z: ['{pepp}'] } } })
+  await req('PUT', '/api/users/{alice}/rankings', { json: { order: ['{pepp}'] } })
+  await req('PUT', '/api/users/999999/rankings', { json: { tiers: {} } })
+
+  note('a write replaces the whole list; ranks run in reading order')
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { A: ['{ginger}'], C: ['{pepp}', '{salt}'] } } })
+  await req('GET', '/api/users/{alice}/rankings', { as: 'eve' })
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: {} } })
+
+  note('compare')
+  await req('GET', '/api/compare')
+  await req('GET', '/api/compare?a={alice}&b={alice}')
+  await req('GET', '/api/compare?a={alice}&b=999999')
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { S: ['{pepp}'], B: ['{salt}'], F: ['{ginger}'] } } })
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { S: ['{ginger}'], B: ['{salt}'], D: ['{pepp}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { S: ['{pepp}'], B: ['{salt}'], F: ['{ginger}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { A: ['{salt}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+
+  note('only the flavours both placed count: Alice ranks one Bob doesn’t have between the shared ones')
+  ids.extra = (await req('POST', '/api/flavours', { json: { name: 'Only Alice has it' } })).flavour.id
+  await req('PUT', '/api/users/{alice}/doors/10', { json: { flavourId: '{extra}' } })
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { S: ['{pepp}', '{extra}'], B: ['{salt}'], F: ['{ginger}'] } } })
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { S: ['{pepp}'], A: ['{salt}'], F: ['{ginger}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { S: ['{ginger}'], A: ['{salt}'], F: ['{pepp}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+
+  note('deleting a flavour takes it out of tier lists and calendars')
+  await req('DELETE', '/api/flavours/{extra}')
+  await req('GET', '/api/users/{alice}/rankings')
+  await req('GET', '/api/users/{alice}/doors')
+
+  expect(transcript()).toMatchInlineSnapshot(`
+    "-- validation: your own list, only flavours behind your doors
+    PUT /api/users/{alice}/rankings (no token) {"tiers":{"S":[{pepp}]}} → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
+    PUT /api/users/{alice}/rankings (bob) {"tiers":{"S":[{pepp}]}} → 403 forbidden: you can only change your own tier list
+    PUT /api/users/{alice}/rankings (eve) {"tiers":{"S":[{pepp}]}} → 403 forbidden: only the 2 raters can make changes; you're signed in as a viewer
+    PUT /api/users/{alice}/rankings {"tiers":{"S":[{pepp}],"A":[{pepp}]}} → 422 invalid_input: a flavour is in the tier list twice
+    PUT /api/users/{alice}/rankings {"tiers":{"S":[999999]}} → 422 invalid_input: those flavours are not behind any of your doors
+    POST /api/flavours {"name":"Not in my calendar"} → 201 Not in my calendar
+    PUT /api/users/{alice}/rankings {"tiers":{"S":[{elsewhere}]}} → 422 invalid_input: those flavours are not behind any of your doors
+    DELETE /api/flavours/{elsewhere} → 204
+    PUT /api/users/{alice}/rankings {"tiers":{"Z":[{pepp}]}} → 422 invalid_input: invalid input
+    PUT /api/users/{alice}/rankings {"order":[{pepp}]} → 422 invalid_input: invalid input
+    PUT /api/users/999999/rankings {"tiers":{}} → 404 not_found: no such user
+    -- a write replaces the whole list; ranks run in reading order
+    PUT /api/users/{alice}/rankings {"tiers":{"A":[{ginger}],"C":[{pepp},{salt}]}} → 200
+        A #1 Gingerbread
+        C #2 Peppermint bark
+        C #3 Salted caramel
+    GET /api/users/{alice}/rankings (eve) → 200 Alice:
+        A #1 Gingerbread
+        C #2 Peppermint bark
+        C #3 Salted caramel
+    PUT /api/users/{alice}/rankings {"tiers":{}} → 200 (none)
+    -- compare
+    GET /api/compare → 422 invalid_input: query params a and b (user ids) are required
+    GET /api/compare?a={alice}&b={alice} → 422 invalid_input: a and b must be different users
+    GET /api/compare?a={alice}&b=999999 → 404 not_found: no such user
+    PUT /api/users/{alice}/rankings {"tiers":{"S":[{pepp}],"B":[{salt}],"F":[{ginger}]}} → 200
+        S #1 Peppermint bark
+        B #2 Salted caramel
+        F #3 Gingerbread
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"S":[{ginger}],"B":[{salt}],"D":[{pepp}]}} → 200
+        S #1 Gingerbread
+        B #2 Salted caramel
+        D #3 Peppermint bark
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman -1, 3 both placed, 1 same tier
+        Gingerbread: F #3 | S #1, rank gap 2, tier gap 5
+        Peppermint bark: S #1 | D #3, rank gap 2, tier gap 4
+        Salted caramel: B #2 | B #2, rank gap 0, tier gap 0
+      disagree most:
+        Gingerbread
+        Peppermint bark
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"S":[{pepp}],"B":[{salt}],"F":[{ginger}]}} → 200
+        S #1 Peppermint bark
+        B #2 Salted caramel
+        F #3 Gingerbread
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman 1, 3 both placed, 3 same tier
+        Gingerbread: F #3 | F #3, rank gap 0, tier gap 0
+        Peppermint bark: S #1 | S #1, rank gap 0, tier gap 0
+        Salted caramel: B #2 | B #2, rank gap 0, tier gap 0
+      disagree most: (none)
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"A":[{salt}]}} → 200
+        A #1 Salted caramel
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman null, 1 both placed, 0 same tier
+        Gingerbread: F #3 | -
+        Peppermint bark: S #1 | -
+        Salted caramel: B #2 | A #1, rank gap 0, tier gap 1
+      disagree most:
+        Salted caramel
+    -- only the flavours both placed count: Alice ranks one Bob doesn’t have between the shared ones
+    POST /api/flavours {"name":"Only Alice has it"} → 201 Only Alice has it
+    PUT /api/users/{alice}/doors/10 {"flavourId":{extra}} → 200 10: Only Alice has it
+    PUT /api/users/{alice}/rankings {"tiers":{"S":[{pepp},{extra}],"B":[{salt}],"F":[{ginger}]}} → 200
+        S #1 Peppermint bark
+        S #2 Only Alice has it
+        B #3 Salted caramel
+        F #4 Gingerbread
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"S":[{pepp}],"A":[{salt}],"F":[{ginger}]}} → 200
+        S #1 Peppermint bark
+        A #2 Salted caramel
+        F #3 Gingerbread
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman 1, 3 both placed, 2 same tier
+        Gingerbread: F #4 | F #3, rank gap 0, tier gap 0
+        Only Alice has it: S #2 | -
+        Peppermint bark: S #1 | S #1, rank gap 0, tier gap 0
+        Salted caramel: B #3 | A #2, rank gap 0, tier gap 1
+      disagree most:
+        Salted caramel
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"S":[{ginger}],"A":[{salt}],"F":[{pepp}]}} → 200
+        S #1 Gingerbread
+        A #2 Salted caramel
+        F #3 Peppermint bark
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman -1, 3 both placed, 0 same tier
+        Gingerbread: F #4 | S #1, rank gap 2, tier gap 5
+        Only Alice has it: S #2 | -
+        Peppermint bark: S #1 | F #3, rank gap 2, tier gap 5
+        Salted caramel: B #3 | A #2, rank gap 0, tier gap 1
+      disagree most:
+        Gingerbread
+        Peppermint bark
+        Salted caramel
+    -- deleting a flavour takes it out of tier lists and calendars
+    DELETE /api/flavours/{extra} → 204
+    GET /api/users/{alice}/rankings → 200 Alice:
+        S #1 Peppermint bark
+        B #2 Salted caramel
+        F #3 Gingerbread
+    GET /api/users/{alice}/doors → 200
+        1: Peppermint bark "minty, a bit sweet"
+        2: Salted caramel "salty!"
+        3: Gingerbread"
+  `)
+})
+
+it('RATERS: configured raters and their names', async () => {
+  for (const raw of [undefined, '  ', 'Maxi <A@B.fi>,Jabanan<c@d.fi>', 'maxi@b.fi', 'A <a@b.fi>, B <b@b.fi>, C <c@b.fi>']) {
+    let result: string
+    try {
+      result = JSON.stringify(parseRaters(raw))
+    } catch (e) {
+      result = `throws ${(e as Error).message}`
+    }
+    log.push(`parseRaters(${JSON.stringify(raw)}) → ${result}`)
+  }
+
+  note('same database, raters named up front: Alice has a row from before but is not on the list')
+  const configured = { ...env, RATERS: parseRaters('Maxi <Maxi@noccooo.dev>, Jabanan <janina@noccooo.dev>') }
+  await req('GET', '/api/me', { env: configured, email: 'maxi@noccooo.dev' })
+  await req('GET', '/api/me', { env: configured, email: 'janina@noccooo.dev' })
+  await req('GET', '/api/me', { env: configured })
+  await req('GET', '/api/users', { env: configured })
+
+  expect(transcript()).toMatchInlineSnapshot(`
+    "parseRaters(undefined) → null
+    parseRaters("  ") → null
+    parseRaters("Maxi <A@B.fi>,Jabanan<c@d.fi>") → [{"name":"Maxi","email":"a@b.fi"},{"name":"Jabanan","email":"c@d.fi"}]
+    parseRaters("maxi@b.fi") → throws RATERS: expected "Name <email>", got "maxi@b.fi"
+    parseRaters("A <a@b.fi>, B <b@b.fi>, C <c@b.fi>") → throws RATERS: at most 2 raters
+    -- same database, raters named up front: Alice has a row from before but is not on the list
+    GET /api/me (maxi@noccooo.dev) → 200 maxi@noccooo.dev: rater Maxi <maxi@noccooo.dev> u3, maxRaters 2, dev false
+    GET /api/me (janina@noccooo.dev) → 200 janina@noccooo.dev: rater Jabanan <janina@noccooo.dev> u4, maxRaters 2, dev false
+    GET /api/me → 200 alice@noccooo.dev: viewer, maxRaters 2, dev false
+    GET /api/users → 200
+        Maxi <maxi@noccooo.dev> u3
+        Jabanan <janina@noccooo.dev> u4"
+  `)
 })
