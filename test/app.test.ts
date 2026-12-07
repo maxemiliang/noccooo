@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { app, type Env } from '../src/app'
 import { accessAuth, authFromEnv, parseRaters } from '../src/auth'
 import { createDb } from '../src/db'
-import { flavours, rankings, users } from '../src/db/schema'
+import { doors, flavours, rankings, users } from '../src/db/schema'
 
 // A real Postgres (make test starts one and sets TEST_DATABASE_URL); createDb applies
 // the pending migrations, which the tests then exercise through the app. Auth is the real
@@ -28,6 +28,7 @@ beforeAll(async () => {
   await env.DB.ready
   // The test container keeps its data between runs; start every run from a clean slate.
   await env.DB.db.delete(rankings)
+  await env.DB.db.delete(doors)
   await env.DB.db.delete(flavours)
   await env.DB.db.delete(users)
 })
@@ -156,7 +157,7 @@ describe('Cloudflare Access auth', () => {
     expect(eve.user).toBeNull()
     expect((await call('GET', '/api/flavours', { as: EVE })).status).toBe(200)
     expect((await call('GET', '/', { as: EVE })).status).toBe(200)
-    expect((await call('POST', '/api/flavours', { as: EVE, json: { day: 1, name: 'x' } })).status).toBe(403)
+    expect((await call('POST', '/api/flavours', { as: EVE, json: { name: 'x' } })).status).toBe(403)
     expect((await call('PATCH', '/api/me', { as: EVE, json: { name: 'Eve' } })).status).toBe(403)
 
     const { users } = (await (await call('GET', '/api/users', { as: EVE })).json()) as { users: { email: string }[] }
@@ -181,39 +182,41 @@ describe('Cloudflare Access auth', () => {
 describe('flavours and pictures', () => {
   let f1: number, f2: number, f3: number
 
-  it('creates flavours and validates input', async () => {
-    const created = await call('POST', '/api/flavours', { as: ALICE, json: { day: 1, name: 'Peppermint' } })
+  it('creates flavours with unique names and validates input', async () => {
+    const created = await call('POST', '/api/flavours', { as: ALICE, json: { name: '  Peppermint ' } })
     expect(created.status).toBe(201)
-    f1 = ((await created.json()) as { flavour: { id: number } }).flavour.id
+    const body = (await created.json()) as { flavour: { id: number; name: string } }
+    expect(body.flavour.name).toBe('Peppermint')
+    f1 = body.flavour.id
 
-    expect((await call('POST', '/api/flavours', { as: ALICE, json: { day: 1, name: 'Dupe' } })).status).toBe(409)
-    expect((await call('POST', '/api/flavours', { as: ALICE, json: { day: 25, name: 'X' } })).status).toBe(422)
-    expect((await call('POST', '/api/flavours', { as: ALICE, json: { day: 0, name: 'X' } })).status).toBe(422)
-    expect((await call('POST', '/api/flavours', { as: ALICE, json: { day: 2 } })).status).toBe(422)
+    // Names are unique, ignoring case
+    expect((await call('POST', '/api/flavours', { as: ALICE, json: { name: 'peppermint' } })).status).toBe(409)
+    expect((await call('POST', '/api/flavours', { as: ALICE, json: { name: '  ' } })).status).toBe(422)
+    expect((await call('POST', '/api/flavours', { as: ALICE, json: {} })).status).toBe(422)
 
-    for (const [day, name] of [[2, 'Salted caramel'], [3, 'Gingerbread']] as const) {
-      const res = await call('POST', '/api/flavours', { as: ALICE, json: { day, name } })
+    for (const name of ['Salted caramel', 'Gingerbread']) {
+      const res = await call('POST', '/api/flavours', { as: BOB, json: { name } })
       expect(res.status).toBe(201)
       const id = ((await res.json()) as { flavour: { id: number } }).flavour.id
-      if (day === 2) f2 = id
+      if (name === 'Salted caramel') f2 = id
       else f3 = id
     }
 
     const list = await call('GET', '/api/flavours')
-    const { flavours } = (await list.json()) as { flavours: { day: number; hasImage: boolean }[] }
-    expect(flavours.map(f => f.day)).toEqual([1, 2, 3])
-    expect(flavours.every(f => f.hasImage === false)).toBe(true)
+    const { flavours } = (await list.json()) as { flavours: { name: string; hasImage: boolean; day?: number }[] }
+    expect(flavours.map(f => f.name)).toEqual(['Gingerbread', 'Peppermint', 'Salted caramel'])
+    expect(flavours.every(f => f.hasImage === false && f.day === undefined)).toBe(true)
 
     expect((await call('GET', `/api/flavours/${f1}`)).status).toBe(200)
     expect((await call('GET', '/api/flavours/999999')).status).toBe(404)
   })
 
-  it('renames a flavour and rejects a taken day', async () => {
+  it('renames a flavour and rejects a taken name', async () => {
     const renamed = await call('PATCH', `/api/flavours/${f1}`, { as: ALICE, json: { name: 'Peppermint bark' } })
     expect(renamed.status).toBe(200)
     const { flavour } = (await renamed.json()) as { flavour: { name: string } }
     expect(flavour.name).toBe('Peppermint bark')
-    expect((await call('PATCH', `/api/flavours/${f1}`, { as: ALICE, json: { day: 2 } })).status).toBe(409)
+    expect((await call('PATCH', `/api/flavours/${f1}`, { as: ALICE, json: { name: 'GINGERBREAD' } })).status).toBe(409)
   })
 
   it('stores and serves the picture', async () => {
@@ -250,7 +253,7 @@ describe('flavours and pictures', () => {
   })
 
   it('deletes a flavour', async () => {
-    const created = await call('POST', '/api/flavours', { as: ALICE, json: { day: 24, name: 'Temporary' } })
+    const created = await call('POST', '/api/flavours', { as: ALICE, json: { name: 'Temporary' } })
     const id = ((await created.json()) as { flavour: { id: number } }).flavour.id
     expect((await call('DELETE', `/api/flavours/${id}`, { as: EVE })).status).toBe(403)
     expect((await call('DELETE', `/api/flavours/${id}`, { as: ALICE })).status).toBe(204)
@@ -262,24 +265,108 @@ describe('flavours and pictures', () => {
   })
 })
 
-// Tier lists and compare need the flavours from the describe above; keep them in module scope.
+// Doors, tier lists and compare need the flavours from the describe above; keep them in module scope.
 let F1 = 0, F2 = 0, F3 = 0
 
 type RankingRow = { flavourId: number; rank: number; tier: string }
+type DoorRow = { day: number; flavourId: number; notes: string; flavour: { name: string } }
 
-describe('tier lists and compare', () => {
-  beforeAll(async () => {
-    const list = (await (await call('GET', '/api/flavours')).json()) as { flavours: { id: number; day: number }[] }
-    const byDay = new Map(list.flavours.map(f => [f.day, f.id]))
-    F1 = byDay.get(1)!
-    F2 = byDay.get(2)!
-    F3 = byDay.get(3)!
+async function flavourIds() {
+  const list = (await (await call('GET', '/api/flavours')).json()) as { flavours: { id: number; name: string }[] }
+  const byName = new Map(list.flavours.map(f => [f.name, f.id]))
+  F1 = byName.get('Peppermint bark')!
+  F2 = byName.get('Salted caramel')!
+  F3 = byName.get('Gingerbread')!
+}
+
+async function userId(email: string): Promise<number> {
+  const { users } = (await (await call('GET', '/api/users')).json()) as { users: { id: number; email: string }[] }
+  return users.find(u => u.email === email)!.id
+}
+
+async function doorsOf(email: string): Promise<DoorRow[]> {
+  return ((await (await call('GET', `/api/users/${await userId(email)}/doors`, { as: EVE })).json()) as { doors: DoorRow[] }).doors
+}
+
+const setDoor = async (email: string, day: number, flavourId: number, notes?: string) =>
+  call('PUT', `/api/users/${await userId(email)}/doors/${day}`, { as: email, json: { flavourId, notes } })
+
+describe('doors: each rater their own calendar', () => {
+  beforeAll(flavourIds)
+
+  it('puts flavours behind doors, in a different order per rater, with notes', async () => {
+    const res = await setDoor(ALICE, 1, F1, '  minty, a bit sweet ')
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as { door: DoorRow }).door).toMatchObject({ day: 1, flavourId: F1, notes: 'minty, a bit sweet' })
+    expect((await setDoor(ALICE, 2, F2)).status).toBe(200)
+    expect((await setDoor(ALICE, 3, F3)).status).toBe(200)
+    expect((await setDoor(BOB, 1, F3, 'Mystery can: pear?')).status).toBe(200)
+    expect((await setDoor(BOB, 2, F1)).status).toBe(200)
+    expect((await setDoor(BOB, 5, F2)).status).toBe(200)
+
+    expect((await doorsOf(ALICE)).map(d => [d.day, d.flavourId, d.notes])).toEqual([
+      [1, F1, 'minty, a bit sweet'],
+      [2, F2, ''],
+      [3, F3, '']
+    ])
+    expect((await doorsOf(BOB)).map(d => [d.day, d.flavour.name, d.notes])).toEqual([
+      [1, 'Gingerbread', 'Mystery can: pear?'],
+      [2, 'Peppermint bark', ''],
+      [5, 'Salted caramel', '']
+    ])
+
+    // Notes alone change too
+    expect((await setDoor(ALICE, 2, F2, 'salty!')).status).toBe(200)
+    expect((await doorsOf(ALICE))[1]!.notes).toBe('salty!')
   })
 
-  async function userId(email: string): Promise<number> {
-    const { users } = (await (await call('GET', '/api/users')).json()) as { users: { id: number; email: string }[] }
-    return users.find(u => u.email === email)!.id
-  }
+  it('only the rater changes their doors; input is validated', async () => {
+    const alice = await userId(ALICE)
+    const put = (path: string, opts: CallOpts) => call('PUT', `/api/users/${alice}/doors/${path}`, opts)
+    expect((await put('1', { anon: true, json: { flavourId: F1 } })).status).toBe(401)
+    expect((await put('1', { as: BOB, json: { flavourId: F1 } })).status).toBe(403)
+    expect((await put('1', { as: EVE, json: { flavourId: F1 } })).status).toBe(403)
+    expect((await call('DELETE', `/api/users/${alice}/doors/1`, { as: BOB })).status).toBe(403)
+    expect((await put('25', { json: { flavourId: F1 } })).status).toBe(422)
+    expect((await put('0', { json: { flavourId: F1 } })).status).toBe(422)
+    expect((await put('1', { json: { flavourId: 999999 } })).status).toBe(422)
+    expect((await put('1', { json: { name: 'x' } })).status).toBe(422)
+    expect((await put('1', { json: { flavourId: F1, notes: 'x'.repeat(2001) } })).status).toBe(422)
+    expect((await call('PUT', '/api/users/999999/doors/1', { json: { flavourId: F1 } })).status).toBe(404)
+  })
+
+  it('a flavour already behind another of your doors moves', async () => {
+    expect((await setDoor(ALICE, 4, F3)).status).toBe(200)
+    expect((await doorsOf(ALICE)).map(d => [d.day, d.flavourId])).toEqual([[1, F1], [2, F2], [4, F3]])
+    await setDoor(ALICE, 3, F3)
+    expect((await doorsOf(ALICE)).map(d => d.day)).toEqual([1, 2, 3])
+  })
+
+  it('a flavour that leaves your calendar leaves your tier list', async () => {
+    const alice = await userId(ALICE)
+    await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { S: [F1], A: [F2] } } })
+    // Door 1 now holds F3 (moved from door 3): F1 is no longer in Alice's calendar
+    await setDoor(ALICE, 1, F3)
+    let got = (await (await call('GET', `/api/users/${alice}/rankings`)).json()) as { rankings: RankingRow[] }
+    expect(got.rankings.map(r => r.flavourId)).toEqual([F2])
+
+    expect((await call('DELETE', `/api/users/${alice}/doors/2`)).status).toBe(204)
+    expect((await call('DELETE', `/api/users/${alice}/doors/2`)).status).toBe(404)
+    got = (await (await call('GET', `/api/users/${alice}/rankings`)).json()) as { rankings: RankingRow[] }
+    expect(got.rankings).toEqual([])
+
+    // Back as it was
+    await setDoor(ALICE, 1, F1, 'minty, a bit sweet')
+    await setDoor(ALICE, 2, F2, 'salty!')
+    await setDoor(ALICE, 3, F3)
+    expect((await doorsOf(ALICE)).map(d => [d.day, d.flavourId])).toEqual([[1, F1], [2, F2], [3, F3]])
+    // Bob's calendar never moved
+    expect((await doorsOf(BOB)).map(d => [d.day, d.flavourId])).toEqual([[1, F3], [2, F1], [5, F2]])
+  })
+})
+
+describe('tier lists and compare', () => {
+  beforeAll(flavourIds)
 
   it('validates tier list writes', async () => {
     const alice = await userId(ALICE)
@@ -290,6 +377,11 @@ describe('tier lists and compare', () => {
     expect((await put({ as: EVE, json: { tiers: { S: [F1] } } })).status).toBe(403)
     expect((await put({ json: { tiers: { S: [F1], A: [F1] } } })).status).toBe(422)
     expect((await put({ json: { tiers: { S: [999999] } } })).status).toBe(422)
+    // Only flavours behind your own doors
+    const other = await call('POST', '/api/flavours', { json: { name: 'Not in my calendar' } })
+    const otherId = ((await other.json()) as { flavour: { id: number } }).flavour.id
+    expect((await put({ json: { tiers: { S: [otherId] } } })).status).toBe(422)
+    await call('DELETE', `/api/flavours/${otherId}`)
     expect((await put({ json: { tiers: { Z: [F1] } } })).status).toBe(422)
     expect((await put({ json: { order: [F1] } })).status).toBe(422)
     expect((await call('PUT', '/api/users/999999/rankings', { json: { tiers: {} } })).status).toBe(404)
@@ -367,14 +459,16 @@ describe('tier lists and compare', () => {
     expect(byId.get(F1)).toMatchObject({ tierB: null, rankB: null, diff: null })
   })
 
-  it('deleting a flavour takes it out of both tier lists', async () => {
+  it('deleting a flavour takes it out of tier lists and calendars', async () => {
     const alice = await userId(ALICE)
-    const created = await call('POST', '/api/flavours', { json: { day: 20, name: 'Short-lived' } })
+    const created = await call('POST', '/api/flavours', { json: { name: 'Short-lived' } })
     const id = ((await created.json()) as { flavour: { id: number } }).flavour.id
+    await setDoor(ALICE, 20, id)
     await call('PUT', `/api/users/${alice}/rankings`, { json: { tiers: { S: [id, F1] } } })
     expect((await call('DELETE', `/api/flavours/${id}`)).status).toBe(204)
     const got = (await (await call('GET', `/api/users/${alice}/rankings`)).json()) as { rankings: RankingRow[] }
     expect(got.rankings.map(r => r.flavourId)).toEqual([F1])
+    expect((await doorsOf(ALICE)).map(d => d.day)).toEqual([1, 2, 3])
   })
 })
 

@@ -28,16 +28,19 @@ export const users = pgTable('users', {
 export type User = typeof users.$inferSelect
 export type NewUser = typeof users.$inferInsert
 
-/** One flavour (door) of the 2026 advent calendar. The picture is optional, stored inline. */
+/**
+ * One flavour of the 2026 advent calendar, shared by both raters: its name and picture. The
+ * two calendars hide the flavours behind different doors, so which door is which flavour
+ * is per rater (doors, below). Names are unique, ignoring case.
+ */
 export const flavours = pgTable('flavours', {
   id: id(),
-  day: integer('day').notNull().unique(), // the calendar door, 1..24
   name: text('name').notNull(),
   image: byteaBuffer('image'),
   imageContentType: text('image_content_type'),
   ...timestamps
 }, t => ({
-  dayRange: check('flavours_day_range', sql`${t.day} between 1 and 24`)
+  nameUnique: uniqueIndex('flavours_name_unique').on(sql`lower(${t.name})`)
 }))
 
 export type Flavour = typeof flavours.$inferSelect
@@ -68,3 +71,24 @@ export const rankings = pgTable('rankings', {
 
 export type Ranking = typeof rankings.$inferSelect
 export type NewRanking = typeof rankings.$inferInsert
+
+/**
+ * A rater's own calendar: the flavour behind each of their doors (1..24), with their
+ * personal notes (handy for the mystery cans). A flavour is behind at most one of a rater's
+ * doors.
+ */
+export const doors = pgTable('doors', {
+  id: id(),
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  day: integer('day').notNull(),
+  flavourId: integer('flavour_id').notNull().references(() => flavours.id, { onDelete: 'cascade' }),
+  notes: text('notes').notNull().default(''),
+  ...timestamps
+}, t => ({
+  dayRange: check('doors_day_range', sql`${t.day} between 1 and 24`),
+  userDay: uniqueIndex('doors_user_day_unique').on(t.userId, t.day),
+  userFlavour: uniqueIndex('doors_user_flavour_unique').on(t.userId, t.flavourId)
+}))
+
+export type Door = typeof doors.$inferSelect
+export type NewDoor = typeof doors.$inferInsert

@@ -4,9 +4,11 @@ A [Hono](https://hono.dev) app on [maxcloud](https://github.com/maxemiliang/maxc
 (the homelab's run platform), with PostgreSQL through [drizzle](https://orm.drizzle.team).
 Set up with `mcloud init`; the app definition is [maxcloud.yaml](maxcloud.yaml).
 
-It ranks the 2026 advent calendar's 24 flavours ("doors") as a tier list: two raters each
-add flavours with a picture and sort them into S, A, B, C, D and F, then compare their
-lists. The UI is the mobile-first single page at `/`; the JSON API is under `/api`.
+It ranks the 2026 advent calendar's 24 flavours as a tier list: two raters sort them into
+S, A, B, C, D and F, then compare their lists. The two calendars hide the flavours behind
+different doors, so each rater keeps their own doors: per door they pick the flavour from the
+ones either of them has added (or add a new one) and keep personal notes (handy for the
+mystery cans). Flavours and their pictures are shared; you rank the ones behind your doors. The UI is the mobile-first single page at `/`; the JSON API is under `/api`.
 
 ## Auth: Cloudflare Access
 
@@ -22,7 +24,7 @@ around Cloudflare to the origin, or forging the email header, gets a 401.
   in can look but not change anything (403 on writes). Without `RATERS`, the first two
   emails through become the raters, named after their email. Who gets in at all is the
   Access policy. This repo is public, so set it with `mcloud env set`, not in git.
-- A rater can only change their own tier list; flavours and pictures are shared.
+- A rater can only change their own doors and tier list; flavours and pictures are shared.
 - `/health` skips auth: the cluster's probe never passes Cloudflare.
 - Without `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` the app answers 503 to everything,
   so a missing variable never leaves it open.
@@ -55,13 +57,16 @@ GET    /api/me                         # { email, user (null for a viewer), maxR
 PATCH  /api/me                         # { name } rename yourself
 GET    /api/users                      # the raters
 GET    /api/users/:id
-GET    /api/flavours                   # doors 1..24 with hasImage/imageUrl
-POST   /api/flavours                   # { day: 1..24, name }
-PATCH  /api/flavours/:id               # { day?, name? }
-DELETE /api/flavours/:id
+GET    /api/flavours                   # the shared flavours, by name, with hasImage/imageUrl
+POST   /api/flavours                   # { name } (unique, ignoring case: 409 if taken)
+PATCH  /api/flavours/:id               # { name } renames it for both
+DELETE /api/flavours/:id               # also off every door and tier list
 POST   /api/flavours/:id/image         # raw image bytes, content-type image/* (≤5 MiB; the page sends ~900px JPEGs)
 GET    /api/flavours/:id/image         # the picture
-PUT    /api/users/:id/rankings         # { tiers: { S: [flavourId…], A: […], … } } your own; left to right within a tier
+GET    /api/users/:id/doors            # [{ day, flavourId, notes, flavour }] that rater's calendar
+PUT    /api/users/:id/doors/:day       # { flavourId, notes? } your own; a flavour behind another of your doors moves here
+DELETE /api/users/:id/doors/:day       # empty one of your doors
+PUT    /api/users/:id/rankings         # { tiers: { S: [flavourId…], A: […], … } } your own, flavours behind your doors; left to right within a tier
 GET    /api/users/:id/rankings         # [{ flavourId, tier, rank }] in reading order
 GET    /api/compare?a=&b=              # per-flavour tierA/tierB/rankA/rankB/diff, Spearman rho, sameTier, biggest disagreements
 ```
@@ -78,6 +83,7 @@ GET    /api/compare?a=&b=              # per-flavour tierA/tierB/rankA/rankB/dif
 │   ├── routes/
 │   │   ├── api.ts         # /api: me, users (raters), write gate; mounts the routers below
 │   │   ├── flavours.ts    # flavour CRUD + picture upload/serve
+│   │   ├── doors.ts       # each rater's calendar: flavour + notes per door
 │   │   ├── rankings.ts    # PUT/GET tier lists, GET /api/compare
 │   │   └── shared.ts      # pgCode/parseId/serializers
 │   └── db/                # schema.ts (drizzle pg-core) and index.ts (pool + drizzle client + migrations)
