@@ -178,14 +178,14 @@ function show(b: J): string {
   if (b.error) return `${b.error}: ${b.message}`
   if (b.status) return `${b.status}, ${String(b.database).split(' ')[0]}`
   if ('maxRaters' in b) return `${b.email}: ${b.user ? `rater ${fmtUser(b.user)}` : 'viewer'}, maxRaters ${b.maxRaters}, dev ${b.dev}`
-  if ('spearman' in b) {
+  if ('agreement' in b) {
     return then(
-      `${b.a.name} vs ${b.b.name}: spearman ${b.spearman}, ${b.bothPlaced} both placed, ${b.sameTier} same tier`,
+      `${b.a.name} vs ${b.b.name}: agreement ${b.agreement}, ${b.bothPlaced} both placed, ${b.sameTier} same tier`,
       list(
         b.entries,
         (e: J) =>
           `${e.flavour.name}: ${fmtSide(e.tierA, e.rankA)} | ${fmtSide(e.tierB, e.rankB)}` +
-          (e.diff === null ? '' : `, rank gap ${e.diff}, tier gap ${e.tierGap}`)
+          (e.tierGap === null ? '' : `, tier gap ${e.tierGap}`)
       ) + then('\n  disagree most:', list(b.biggestDisagreements, (e: J) => e.flavour.name))
     )
   }
@@ -469,6 +469,15 @@ it('tier lists and compare', async () => {
   await req('GET', '/api/users/{alice}/rankings')
   await req('GET', '/api/users/{alice}/doors')
 
+  note('agreement: same tier counts 1, a tier apart ½, further 0; order within a tier doesn’t count')
+  await req('PUT', '/api/users/{alice}/rankings', { json: { tiers: { S: ['{pepp}', '{salt}'], F: ['{ginger}'] } } })
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { S: ['{salt}', '{pepp}'], F: ['{ginger}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { S: ['{salt}'], A: ['{pepp}'], F: ['{ginger}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+  await req('PUT', '/api/users/{bob}/rankings', { as: 'bob', json: { tiers: { A: ['{pepp}', '{salt}', '{ginger}'] } } })
+  await req('GET', '/api/compare?a={alice}&b={bob}')
+
   expect(transcript()).toMatchInlineSnapshot(`
     "-- validation: your own list, only flavours behind your doors
     PUT /api/users/{alice}/rankings (no token) {"tiers":{"S":[{pepp}]}} → 401 unauthorized: sign in through Cloudflare Access (no valid Cf-Access-Jwt-Assertion)
@@ -504,10 +513,10 @@ it('tier lists and compare', async () => {
         S #1 Gingerbread
         B #2 Salted caramel
         D #3 Peppermint bark
-    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman -1, 3 both placed, 1 same tier
-        Gingerbread: F #3 | S #1, rank gap 2, tier gap 5
-        Peppermint bark: S #1 | D #3, rank gap 2, tier gap 4
-        Salted caramel: B #2 | B #2, rank gap 0, tier gap 0
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement 0.3333, 3 both placed, 1 same tier
+        Gingerbread: F #3 | S #1, tier gap 5
+        Peppermint bark: S #1 | D #3, tier gap 4
+        Salted caramel: B #2 | B #2, tier gap 0
       disagree most:
         Gingerbread
         Peppermint bark
@@ -515,17 +524,17 @@ it('tier lists and compare', async () => {
         S #1 Peppermint bark
         B #2 Salted caramel
         F #3 Gingerbread
-    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman 1, 3 both placed, 3 same tier
-        Gingerbread: F #3 | F #3, rank gap 0, tier gap 0
-        Peppermint bark: S #1 | S #1, rank gap 0, tier gap 0
-        Salted caramel: B #2 | B #2, rank gap 0, tier gap 0
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement 1, 3 both placed, 3 same tier
+        Gingerbread: F #3 | F #3, tier gap 0
+        Peppermint bark: S #1 | S #1, tier gap 0
+        Salted caramel: B #2 | B #2, tier gap 0
       disagree most: (none)
     PUT /api/users/{bob}/rankings (bob) {"tiers":{"A":[{salt}]}} → 200
         A #1 Salted caramel
-    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman null, 1 both placed, 0 same tier
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement null, 1 both placed, 0 same tier
         Gingerbread: F #3 | -
         Peppermint bark: S #1 | -
-        Salted caramel: B #2 | A #1, rank gap 0, tier gap 1
+        Salted caramel: B #2 | A #1, tier gap 1
       disagree most:
         Salted caramel
     -- only the flavours both placed count: Alice ranks one Bob doesn’t have between the shared ones
@@ -540,22 +549,22 @@ it('tier lists and compare', async () => {
         S #1 Peppermint bark
         A #2 Salted caramel
         F #3 Gingerbread
-    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman 1, 3 both placed, 2 same tier
-        Gingerbread: F #4 | F #3, rank gap 0, tier gap 0
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement 0.8333, 3 both placed, 2 same tier
+        Gingerbread: F #4 | F #3, tier gap 0
         Only Alice has it: S #2 | -
-        Peppermint bark: S #1 | S #1, rank gap 0, tier gap 0
-        Salted caramel: B #3 | A #2, rank gap 0, tier gap 1
+        Peppermint bark: S #1 | S #1, tier gap 0
+        Salted caramel: B #3 | A #2, tier gap 1
       disagree most:
         Salted caramel
     PUT /api/users/{bob}/rankings (bob) {"tiers":{"S":[{ginger}],"A":[{salt}],"F":[{pepp}]}} → 200
         S #1 Gingerbread
         A #2 Salted caramel
         F #3 Peppermint bark
-    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: spearman -1, 3 both placed, 0 same tier
-        Gingerbread: F #4 | S #1, rank gap 2, tier gap 5
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement 0.1667, 3 both placed, 0 same tier
+        Gingerbread: F #4 | S #1, tier gap 5
         Only Alice has it: S #2 | -
-        Peppermint bark: S #1 | F #3, rank gap 2, tier gap 5
-        Salted caramel: B #3 | A #2, rank gap 0, tier gap 1
+        Peppermint bark: S #1 | F #3, tier gap 5
+        Salted caramel: B #3 | A #2, tier gap 1
       disagree most:
         Gingerbread
         Peppermint bark
@@ -569,7 +578,43 @@ it('tier lists and compare', async () => {
     GET /api/users/{alice}/doors → 200
         1: Peppermint bark "minty, a bit sweet"
         2: Salted caramel "salty!"
-        3: Gingerbread"
+        3: Gingerbread
+    -- agreement: same tier counts 1, a tier apart ½, further 0; order within a tier doesn’t count
+    PUT /api/users/{alice}/rankings {"tiers":{"S":[{pepp},{salt}],"F":[{ginger}]}} → 200
+        S #1 Peppermint bark
+        S #2 Salted caramel
+        F #3 Gingerbread
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"S":[{salt},{pepp}],"F":[{ginger}]}} → 200
+        S #1 Salted caramel
+        S #2 Peppermint bark
+        F #3 Gingerbread
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement 1, 3 both placed, 3 same tier
+        Gingerbread: F #3 | F #3, tier gap 0
+        Peppermint bark: S #1 | S #2, tier gap 0
+        Salted caramel: S #2 | S #1, tier gap 0
+      disagree most: (none)
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"S":[{salt}],"A":[{pepp}],"F":[{ginger}]}} → 200
+        S #1 Salted caramel
+        A #2 Peppermint bark
+        F #3 Gingerbread
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement 0.8333, 3 both placed, 2 same tier
+        Gingerbread: F #3 | F #3, tier gap 0
+        Peppermint bark: S #1 | A #2, tier gap 1
+        Salted caramel: S #2 | S #1, tier gap 0
+      disagree most:
+        Peppermint bark
+    PUT /api/users/{bob}/rankings (bob) {"tiers":{"A":[{pepp},{salt},{ginger}]}} → 200
+        A #1 Peppermint bark
+        A #2 Salted caramel
+        A #3 Gingerbread
+    GET /api/compare?a={alice}&b={bob} → 200 Alice vs Bob: agreement 0.3333, 3 both placed, 0 same tier
+        Gingerbread: F #3 | A #3, tier gap 4
+        Peppermint bark: S #1 | A #1, tier gap 1
+        Salted caramel: S #2 | A #2, tier gap 1
+      disagree most:
+        Gingerbread
+        Peppermint bark
+        Salted caramel"
   `)
 })
 

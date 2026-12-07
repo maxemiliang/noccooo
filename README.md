@@ -68,7 +68,7 @@ PUT    /api/users/:id/doors/:day       # { flavourId, notes? } your own; a flavo
 DELETE /api/users/:id/doors/:day       # empty one of your doors
 PUT    /api/users/:id/rankings         # { tiers: { S: [flavourId…], A: […], … } } your own, flavours behind your doors; left to right within a tier
 GET    /api/users/:id/rankings         # [{ flavourId, tier, rank }] in reading order
-GET    /api/compare?a=&b=              # per-flavour tierA/tierB/rankA/rankB/diff, Spearman rho, sameTier, biggest disagreements
+GET    /api/compare?a=&b=              # per-flavour tierA/tierB/rankA/rankB/tierGap, sameTier, agreement 0..1 (same tier 1, a tier apart ½, else 0; averaged), biggest disagreements
 ```
 
 ## Layout

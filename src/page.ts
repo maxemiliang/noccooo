@@ -616,12 +616,12 @@ async function renderBoth() {
     var r = await req('GET', '/api/compare?a=' + a.id + '&b=' + b.id);
     if (state.view !== 'both') return;
     var verdict = $('#verdict');
-    if (r.spearman === null) {
+    var same = 'You put ' + r.sameTier + ' of the ' + r.bothPlaced + ' cans you&rsquo;ve both placed in the same tier.';
+    if (r.agreement === null) {
       verdict.textContent = 'Place a few of the same cans and you’ll see how much you agree.';
     } else {
-      var pct = Math.round((r.spearman + 1) / 2 * 100);
-      verdict.innerHTML = '<b>' + pct + '%</b> in agreement. You put ' + r.sameTier + ' of the ' + r.bothPlaced +
-        ' cans you&rsquo;ve both placed in the same tier.';
+      // Same tier counts fully, one tier apart half, further apart not at all.
+      verdict.innerHTML = '<b>' + Math.round(r.agreement * 100) + '%</b> in agreement. ' + same;
     }
     if (r.biggestDisagreements.length) {
       $('#fights').innerHTML = '<h2 class="section-gap">Where you disagree most</h2><ul class="fights">' +

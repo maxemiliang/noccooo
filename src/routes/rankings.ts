@@ -102,9 +102,16 @@ rankingsApi.get('/users/:userId/rankings', async c => {
 })
 
 /**
- * Compare two raters: each flavour with both tiers, both ranks and the gap, Spearman's
- * rank correlation over the flavours both placed, how many share a tier, and the biggest
- * disagreements.
+ * How much one flavour counts towards agreement, by how many tiers apart the two raters put
+ * it: the same tier fully, the next tier half (a near miss), anything further not at all.
+ */
+const TIER_CREDIT = [1, 0.5]
+
+/**
+ * Compare two raters over the flavours both placed (each ranks only what's behind their own
+ * doors): each flavour with both tiers and the tier gap, how many share a tier, the
+ * agreement (the average TIER_CREDIT, 0..1) and the biggest disagreements. The order within
+ * a tier doesn't count.
  */
 rankingsApi.get('/compare', async c => {
   const a = parseId(c.req.query('a'))
@@ -123,54 +130,39 @@ rankingsApi.get('/compare', async c => {
     listRankings(c, b),
     c.env.DB.db.select().from(flavours).orderBy(asc(sql`lower(${flavours.name})`), asc(flavours.id))
   ])
-  // Each rater ranks only what's behind their own doors, so the two lists cover different
-  // flavours. Spearman needs both sides ranked 1..n over the same set: renumber each list
-  // keeping only the flavours both placed, in that rater's order.
-  const inBoth = (r: RankingEntry, other: RankingEntry[]) => other.some(o => o.flavourId === r.flavourId)
-  const commonRank = (list: RankingEntry[], other: RankingEntry[]) =>
-    new Map(list.filter(r => inBoth(r, other)).map((r, i) => [r.flavourId, i + 1]))
-  const commonA = commonRank(rankA, rankB)
-  const commonB = commonRank(rankB, rankA)
   const byA = new Map(rankA.map(r => [r.flavourId, r]))
   const byB = new Map(rankB.map(r => [r.flavourId, r]))
 
   const entries = allFlavours.map(f => {
     const ea = byA.get(f.id)
     const eb = byB.get(f.id)
-    const ca = commonA.get(f.id)
-    const cb = commonB.get(f.id)
     return {
       flavour: flavourJson(f),
       tierA: ea?.tier ?? null,
       tierB: eb?.tier ?? null,
       rankA: ea?.rank ?? null,
       rankB: eb?.rank ?? null,
-      // Rank gap among the flavours both placed; null unless both did.
-      diff: ca && cb ? Math.abs(ca - cb) : null,
+      // How many tiers apart; null unless both placed it.
       tierGap: ea && eb ? Math.abs(TIERS.indexOf(ea.tier) - TIERS.indexOf(eb.tier)) : null
     }
   })
 
-  const both = entries.filter(e => e.diff !== null)
+  const both = entries.filter(e => e.tierGap !== null)
   const n = both.length
-  let spearman: number | null = null
-  if (n >= 2) {
-    const sumD2 = both.reduce((sum, e) => sum + e.diff! ** 2, 0)
-    spearman = Math.round((1 - (6 * sumD2) / (n * (n * n - 1))) * 10000) / 10000
-  }
-
-  const sameTier = both.filter(e => e.tierA === e.tierB).length
-  // The page shows tiers, so a disagreement is a different tier: widest tier gap first,
-  // then the rank gap.
+  const credit = both.reduce((sum, e) => sum + (TIER_CREDIT[e.tierGap!] ?? 0), 0)
+  // A single flavour in common says too little to put a number on.
+  const agreement = n >= 2 ? Math.round((credit / n) * 10000) / 10000 : null
+  const sameTier = both.filter(e => e.tierGap === 0).length
+  // Widest tier gap first; equal gaps keep the name order.
   const biggestDisagreements = both
     .filter(e => e.tierGap! > 0)
-    .sort((x, y) => y.tierGap! - x.tierGap! || y.diff! - x.diff!)
+    .sort((x, y) => y.tierGap! - x.tierGap!)
     .slice(0, 5)
 
   return c.json({
     a: { id: userA.id, name: userA.name },
     b: { id: userB.id, name: userB.name },
-    spearman,
+    agreement,
     bothPlaced: n,
     sameTier,
     entries,
