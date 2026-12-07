@@ -7,8 +7,7 @@ import { doors, flavours, rankings, users } from '../src/db/schema'
 
 // Expect tests: each scenario drives the app through its HTTP API and snapshots a readable
 // transcript of what it sent and got back. To accept a changed transcript, run
-// `make test-db` and then `TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55435/postgres pnpm test -u`,
-// and read the diff.
+// `make test-update` and read the diff.
 //
 // A real Postgres (make test starts one and sets TEST_DATABASE_URL); createDb applies the
 // pending migrations. Auth is the real Cloudflare Access verifier, with a local signing key

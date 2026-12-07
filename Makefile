@@ -1,4 +1,4 @@
-.PHONY: install dev dev-db test-db build test typecheck clean deploy
+.PHONY: install dev dev-db test-db build test test-update typecheck clean deploy
 
 install:
 	mise install
@@ -27,6 +27,10 @@ build:
 
 test: test-db
 	pnpm exec env TEST_DATABASE_URL=$(TEST_DATABASE_URL) pnpm test
+
+# Accept changed test transcripts (inline snapshots); read the diff before committing.
+test-update: test-db
+	pnpm exec env TEST_DATABASE_URL=$(TEST_DATABASE_URL) pnpm test -u
 
 typecheck:
 	pnpm typecheck
